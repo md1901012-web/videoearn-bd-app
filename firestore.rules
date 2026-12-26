@@ -1,0 +1,191 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isRecentTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidUserCreate(data, userId) {
+      return data.keys().hasAll([
+               'userId', 'username', 'handle', 'bio', 'avatarUrl',
+               'balance', 'followersCount', 'followingCount',
+               'strikeCount', 'accountStatus', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'username', 'handle', 'bio', 'avatarUrl',
+               'balance', 'followersCount', 'followingCount',
+               'strikeCount', 'accountStatus', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == userId &&
+             data.username is string && data.username.size() >= 1 && data.username.size() <= 50 &&
+             data.handle is string && data.handle.size() >= 1 && data.handle.size() <= 40 &&
+             data.bio is string && data.bio.size() <= 200 &&
+             data.avatarUrl is string && data.avatarUrl.size() <= 500 &&
+             (data.avatarUrl == '' || data.avatarUrl.matches('^https://.*')) &&
+             data.balance is int && data.balance == 0 &&
+             data.followersCount is int && data.followersCount == 0 &&
+             data.followingCount is int && data.followingCount == 0 &&
+             data.strikeCount is int && data.strikeCount == 0 &&
+             data.accountStatus == 'ACTIVE' &&
+             isRecentTimestamp(data.createdAt) &&
+             isRecentTimestamp(data.updatedAt);
+    }
+
+    function isValidUserUpdate(newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasOnly(['username', 'handle', 'bio', 'avatarUrl', 'updatedAt']) &&
+             newData.userId == oldData.userId &&
+             newData.createdAt == oldData.createdAt &&
+             newData.balance == oldData.balance &&
+             newData.strikeCount == oldData.strikeCount &&
+             newData.accountStatus == oldData.accountStatus &&
+             newData.username is string && newData.username.size() >= 1 && newData.username.size() <= 50 &&
+             newData.handle is string && newData.handle.size() >= 1 && newData.handle.size() <= 40 &&
+             newData.bio is string && newData.bio.size() <= 200 &&
+             newData.avatarUrl is string && newData.avatarUrl.size() <= 500 &&
+             (newData.avatarUrl == '' || newData.avatarUrl.matches('^https://.*')) &&
+             isRecentTimestamp(newData.updatedAt);
+    }
+
+    function isValidPostCreate(data) {
+      return data.keys().hasAll([
+               'userId', 'creatorName', 'creatorHandle', 'creatorAvatar',
+               'title', 'caption', 'category', 'mediaUrl', 'mediaType',
+               'durationSec', 'fileSizeBytes', 'visibility', 'status',
+               'moderationStatus', 'likeCount', 'commentCount', 'shareCount',
+               'viewCount', 'sponsored', 'adInstallUrl', 'createdAt', 'updatedAt'
+             ]) &&
+             data.keys().hasOnly([
+               'userId', 'creatorName', 'creatorHandle', 'creatorAvatar',
+               'title', 'caption', 'category', 'mediaUrl', 'mediaType',
+               'durationSec', 'fileSizeBytes', 'visibility', 'status',
+               'moderationStatus', 'likeCount', 'commentCount', 'shareCount',
+               'viewCount', 'sponsored', 'adInstallUrl', 'createdAt', 'updatedAt'
+             ]) &&
+             data.userId == request.auth.uid &&
+             data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 50 &&
+             data.creatorHandle is string && data.creatorHandle.size() >= 1 && data.creatorHandle.size() <= 40 &&
+             data.creatorAvatar is string && data.creatorAvatar.size() <= 500 &&
+             data.title is string && data.title.size() <= 100 &&
+             data.caption is string && data.caption.size() <= 500 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 50 &&
+             data.mediaUrl is string && data.mediaUrl.size() <= 500 && data.mediaUrl.matches('^https://.*') &&
+             data.mediaType in ['VIDEO', 'IMAGE'] &&
+             data.durationSec is int && data.durationSec >= 0 && data.durationSec <= 3600 &&
+             data.fileSizeBytes is int && data.fileSizeBytes >= 0 && data.fileSizeBytes <= 104857600 &&
+             data.visibility in ['PUBLIC', 'PRIVATE'] &&
+             data.status == 'ACTIVE' &&
+             data.moderationStatus in ['APPROVED', 'PENDING_REVIEW'] &&
+             data.likeCount is int && data.likeCount == 0 &&
+             data.commentCount is int && data.commentCount == 0 &&
+             data.shareCount is int && data.shareCount == 0 &&
+             data.viewCount is int && data.viewCount == 0 &&
+             data.sponsored is bool && data.sponsored == false &&
+             data.adInstallUrl is string && data.adInstallUrl.size() <= 500 &&
+             isRecentTimestamp(data.createdAt) &&
+             isRecentTimestamp(data.updatedAt);
+    }
+
+    function isValidPostCounterUpdate(newData, oldData) {
+      return newData.diff(oldData).affectedKeys().hasOnly(['likeCount', 'commentCount', 'shareCount', 'viewCount', 'updatedAt']) &&
+             newData.likeCount is int && newData.likeCount >= 0 &&
+             newData.commentCount is int && newData.commentCount >= 0 &&
+             newData.shareCount is int && newData.shareCount >= 0 &&
+             newData.viewCount is int && newData.viewCount >= 0 &&
+             (newData.likeCount - oldData.likeCount >= -1 && newData.likeCount - oldData.likeCount <= 1) &&
+             (newData.commentCount - oldData.commentCount >= -1 && newData.commentCount - oldData.commentCount <= 1) &&
+             (newData.shareCount - oldData.shareCount >= 0 && newData.shareCount - oldData.shareCount <= 1) &&
+             (newData.viewCount - oldData.viewCount >= 0 && newData.viewCount - oldData.viewCount <= 1) &&
+             isRecentTimestamp(newData.updatedAt);
+    }
+
+    function isValidPostOwnerUpdate(newData, oldData) {
+      return oldData.userId == request.auth.uid &&
+             newData.diff(oldData).affectedKeys().hasOnly(['title', 'caption', 'category', 'visibility', 'updatedAt']) &&
+             newData.userId == oldData.userId &&
+             newData.createdAt == oldData.createdAt &&
+             newData.title is string && newData.title.size() <= 100 &&
+             newData.caption is string && newData.caption.size() <= 500 &&
+             newData.category is string && newData.category.size() >= 1 && newData.category.size() <= 50 &&
+             newData.visibility in ['PUBLIC', 'PRIVATE'] &&
+             isRecentTimestamp(newData.updatedAt);
+    }
+
+    function isPublicApprovedPost(data) {
+      return data.visibility == 'PUBLIC' &&
+             data.status == 'ACTIVE' &&
+             data.moderationStatus == 'APPROVED';
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if false;
+
+      allow create: if isOwner(userId) && isValidUserCreate(request.resource.data, userId);
+      allow update: if isOwner(userId) && isValidUserUpdate(request.resource.data, resource.data);
+      allow delete: if isOwner(userId);
+
+      match /following/{targetUserId} {
+        allow get, list, delete: if isOwner(userId);
+        allow create: if isOwner(userId) &&
+                         isValidId(targetUserId) &&
+                         targetUserId != userId &&
+                         request.resource.data.keys().hasAll(['targetUserId', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['targetUserId', 'createdAt']) &&
+                         request.resource.data.targetUserId == targetUserId &&
+                         isRecentTimestamp(request.resource.data.createdAt);
+      }
+    }
+
+    match /posts/{postId} {
+      allow get: if isSignedIn() && (isPublicApprovedPost(resource.data) || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && (isPublicApprovedPost(resource.data) || resource.data.userId == request.auth.uid);
+
+      allow create: if isSignedIn() && isValidPostCreate(request.resource.data);
+      allow update: if isSignedIn() &&
+                       (isPublicApprovedPost(resource.data) || resource.data.userId == request.auth.uid) &&
+                       (isValidPostCounterUpdate(request.resource.data, resource.data) ||
+                        isValidPostOwnerUpdate(request.resource.data, resource.data));
+      allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+
+      match /likes/{likeUserId} {
+        allow get, list: if isSignedIn();
+        allow create: if isOwner(likeUserId) &&
+                         request.resource.data.keys().hasAll(['userId', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['userId', 'createdAt']) &&
+                         request.resource.data.userId == request.auth.uid &&
+                         isRecentTimestamp(request.resource.data.createdAt);
+        allow delete: if isOwner(likeUserId);
+      }
+
+      match /comments/{commentId} {
+        allow get, list: if isSignedIn();
+        allow create: if isSignedIn() &&
+                         request.resource.data.keys().hasAll(['userId', 'authorName', 'authorHandle', 'text', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['userId', 'authorName', 'authorHandle', 'text', 'createdAt']) &&
+                         request.resource.data.userId == request.auth.uid &&
+                         request.resource.data.authorName is string && request.resource.data.authorName.size() >= 1 && request.resource.data.authorName.size() <= 50 &&
+                         request.resource.data.authorHandle is string && request.resource.data.authorHandle.size() >= 1 && request.resource.data.authorHandle.size() <= 40 &&
+                         request.resource.data.text is string && request.resource.data.text.size() >= 1 && request.resource.data.text.size() <= 400 &&
+                         isRecentTimestamp(request.resource.data.createdAt);
+        allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
+      }
+    }
+  }
+}
