@@ -727,7 +727,7 @@ class MainViewModel(
                         }
 
                         if (cloudPublishFailedError != null) {
-                            val errMsg = cloudPublishFailedError?.localizedMessage?.takeIf { it.isNotBlank() }
+                            val errMsg = cloudPublishFailedError.localizedMessage?.takeIf { it.isNotBlank() }
                                 ?: "Firestore feed publish failed."
                             _uploadState.value = VideoUploadState.Error(
                                 code = UploadErrorCode.SERVER_ERROR,
