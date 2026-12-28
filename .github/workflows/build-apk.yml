@@ -60,20 +60,43 @@ jobs:
           keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
       - name: Prepare Firebase google-services.json
+        id: firebase_cfg
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
+          SOURCE="missing"
           if [ -f app/google-services.json ]; then
             echo "Using existing app/google-services.json from repository."
+            SOURCE="repository"
           elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret..."
             echo "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\r\n ' | base64 -d > app/google-services.json
+            SOURCE="GOOGLE_SERVICES_JSON_BASE64"
           elif [ -n "$GOOGLE_SERVICES_JSON" ]; then
             echo "Restoring app/google-services.json from GOOGLE_SERVICES_JSON secret..."
             printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            SOURCE="GOOGLE_SERVICES_JSON"
+          fi
+
+          if [ "$SOURCE" != "missing" ]; then
+            python3 - <<'PY'
+          import json, sys
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          pid = data.get("project_info", {}).get("project_id", "")
+          pkgs = [
+              c.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+              for c in data.get("client", [])
+          ]
+          if not pid or "com.aistudio.videoearnbd.vkrqzm" not in pkgs:
+              print(f"::error::Invalid google-services.json: project_id={pid!r}, packages={pkgs!r}. Expected package com.aistudio.videoearnbd.vkrqzm.")
+              sys.exit(1)
+          print(f"Verified google-services.json: project_id={pid}, packages={pkgs}")
+          PY
+            echo "firebase_status=Configured ($SOURCE)" >> "$GITHUB_OUTPUT"
           else
-            echo "::warning::app/google-services.json not found! Creating empty compile-time default_web_client_id placeholder so APK compiles cleanly. Add GOOGLE_SERVICES_JSON secret in GitHub Settings -> Secrets -> Actions (or commit app/google-services.json) so live Firebase Auth & Firestore work at runtime."
+            echo "::warning::app/google-services.json not found! Creating empty compile-time default_web_client_id placeholder so APK compiles cleanly. Add GOOGLE_SERVICES_JSON secret in GitHub Settings -> Secrets -> Actions so live Firebase Auth & Firestore work at runtime."
             mkdir -p app/src/main/res/values
             cat <<'EOF' > app/src/main/res/values/ci_google_services_fallback.xml
           <?xml version="1.0" encoding="utf-8"?>
@@ -81,6 +104,7 @@ jobs:
               <string name="default_web_client_id" translatable="false"></string>
           </resources>
           EOF
+            echo "firebase_status=MISSING (add GOOGLE_SERVICES_JSON secret)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Grant execute permission for gradlew
@@ -110,6 +134,18 @@ jobs:
             echo "apk_type=Installable Debug-Signed APK" >> "$GITHUB_OUTPUT"
           fi
           ls -lh VideoEarnBD.apk
+          if [ -n "$CLOUDINARY_CLOUD_NAME" ] && [ -n "$CLOUDINARY_UPLOAD_PRESET" ]; then
+            CLOUD_STATUS="Configured"
+          else
+            CLOUD_STATUS="Not set (local device fallback)"
+          fi
+          {
+            echo "### VideoEarn BD APK Build Summary"
+            echo "| Item | Status |"
+            echo "| --- | --- |"
+            echo "| Firebase (\`google-services.json\`) | ${{ steps.firebase_cfg.outputs.firebase_status }} |"
+            echo "| Cloudinary Upload | $CLOUD_STATUS |"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload Downloadable APK Artifact
         uses: actions/upload-artifact@v4
