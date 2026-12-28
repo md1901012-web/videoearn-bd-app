@@ -205,6 +205,10 @@ fun attemptAutoGoogleSignIn(
         onUnauthenticated()
         return null
     }
+    if (clientId.isBlank()) {
+        onUnauthenticated()
+        return null
+    }
     val googleIdOption = GetGoogleIdOption.Builder()
         .setFilterByAuthorizedAccounts(true)
         .setServerClientId(clientId)
@@ -247,6 +251,10 @@ fun signInWithGoogleCredentialManager(
         context.getString(R.string.default_web_client_id)
     } catch (_: Exception) {
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found.")
+        return
+    }
+    if (clientId.isBlank()) {
+        onAuthError("Firebase google-services.json সেট করা নেই। GitHub Secrets-এ GOOGLE_SERVICES_JSON যোগ করে আবার Build করুন।")
         return
     }
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()

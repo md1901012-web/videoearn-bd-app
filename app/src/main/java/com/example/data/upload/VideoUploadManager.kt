@@ -20,12 +20,14 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 import kotlin.math.roundToInt
 
 data class VideoUploadResult(
@@ -182,6 +184,10 @@ class VideoUploadManager(
             Result.failure(VideoUploadException(UploadErrorCode.NO_INTERNET, e.localizedMessage.orEmpty()))
         } catch (e: SocketTimeoutException) {
             Result.failure(VideoUploadException(UploadErrorCode.TIMEOUT, e.localizedMessage.orEmpty()))
+        } catch (e: InterruptedIOException) {
+            Result.failure(VideoUploadException(UploadErrorCode.TIMEOUT, e.localizedMessage.orEmpty()))
+        } catch (e: SSLException) {
+            Result.failure(VideoUploadException(UploadErrorCode.NO_INTERNET, e.localizedMessage.orEmpty()))
         } catch (e: SecurityException) {
             Result.failure(VideoUploadException(UploadErrorCode.FILE_EMPTY_OR_UNREADABLE, e.localizedMessage.orEmpty()))
         } catch (e: IOException) {

@@ -428,6 +428,13 @@ fun UploadScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (uploadState.detail.isNotBlank()) {
+                                Text(
+                                    text = uploadState.detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = StatusDanger.copy(alpha = 0.85f)
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),

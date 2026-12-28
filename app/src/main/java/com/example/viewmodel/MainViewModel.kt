@@ -691,6 +691,7 @@ class MainViewModel(
                         category = category
                     ).onSuccess { videoId ->
                         // Publish ONLY real HTTPS cloud media URLs to Firestore for cross-device users
+                        var cloudPublishFailedError: Throwable? = null
                         if (result.mode == UploadStorageMode.CLOUDINARY_CLOUD &&
                             result.mediaUrl.startsWith("https://") &&
                             cloudSync != null &&
@@ -713,17 +714,19 @@ class MainViewModel(
                             ).onSuccess { cloudPostId ->
                                 repository.attachCloudPostId(videoId, cloudPostId)
                             }.onFailure { err ->
-                                _cloudSyncError.value = err.localizedMessage ?: "Saved locally, cloud publish failed."
-                                emitToast(
-                                    if (language.value == AppLanguage.BENGALI)
-                                        "ভিডিও Cloudinary-তে আপলোড হয়েছে, কিন্তু Firestore সিঙ্ক ব্যর্থ হয়েছে।"
-                                    else
-                                        "Uploaded to Cloudinary, but Firestore sync failed."
-                                )
+                                cloudPublishFailedError = err
+                                _cloudSyncError.value = err.localizedMessage ?: "Cloud feed publish failed."
                             }
                         }
 
-                        if (moderation.status == ModerationStatus.PENDING_REVIEW) {
+                        if (cloudPublishFailedError != null) {
+                            val errMsg = cloudPublishFailedError?.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Firestore feed publish failed."
+                            _uploadState.value = VideoUploadState.Error(
+                                code = UploadErrorCode.SERVER_ERROR,
+                                detail = "Uploaded media to Cloudinary, but failed to publish to feed: $errMsg"
+                            )
+                        } else if (moderation.status == ModerationStatus.PENDING_REVIEW) {
                             _uploadState.value = VideoUploadState.SentForReview(
                                 videoId = videoId,
                                 category = moderation.category,
