@@ -17,6 +17,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseException
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
@@ -184,14 +185,35 @@ tailrec fun Context?.findHostActivity(): Activity? = when (this) {
     else -> null
 }
 
+fun isFirebaseInitialized(context: Context): Boolean {
+    return try {
+        FirebaseApp.getApps(context.applicationContext).isNotEmpty()
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+private const val MISSING_FIREBASE_CONFIG_MSG =
+    "Firebase কনফিগারেশন (app/google-services.json) এই বিল্ডে যুক্ত নেই। GitHub Secrets-এ GOOGLE_SERVICES_JSON যোগ করে আবার APK বিল্ড করুন।"
+
 fun attemptAutoGoogleSignIn(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: () -> Unit,
     onUnauthenticated: () -> Unit,
     scope: CoroutineScope
 ): Job? {
-    if (Firebase.auth.currentUser != null) {
+    if (credentialManager == null || !isFirebaseInitialized(context)) {
+        onUnauthenticated()
+        return null
+    }
+    val currentUser = try {
+        Firebase.auth.currentUser
+    } catch (_: Throwable) {
+        onUnauthenticated()
+        return null
+    }
+    if (currentUser != null) {
         onAuthSuccess()
         return null
     }
@@ -237,7 +259,7 @@ fun attemptAutoGoogleSignIn(
 
 fun signInWithGoogleCredentialManager(
     context: Context,
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     onAuthSuccess: (isNewUser: Boolean) -> Unit,
     onAuthError: (String) -> Unit,
     scope: CoroutineScope,
@@ -245,6 +267,14 @@ fun signInWithGoogleCredentialManager(
 ) {
     val activity = context.findHostActivity() ?: run {
         onAuthError("Unable to launch Google Sign-In without an Activity context.")
+        return
+    }
+    if (!isFirebaseInitialized(context)) {
+        onAuthError(MISSING_FIREBASE_CONFIG_MSG)
+        return
+    }
+    if (credentialManager == null) {
+        onAuthError("এই ডিভাইসে Google Credential Manager চালু নেই। নিচের 'Browser দিয়ে Google লগইন' বাটনটি ব্যবহার করুন।")
         return
     }
     val clientId = try {
@@ -318,6 +348,10 @@ fun signInWithGoogleOAuthFallback(
         onAuthError("Unable to launch Google OAuth without an Activity context.")
         return
     }
+    if (!isFirebaseInitialized(context)) {
+        onAuthError(MISSING_FIREBASE_CONFIG_MSG)
+        return
+    }
     val provider = try {
         OAuthProvider.newBuilder("google.com").apply {
             scopes = listOf("email", "profile")
@@ -361,6 +395,10 @@ fun startPhoneOtpVerification(
 ) {
     val activity = context.findHostActivity() ?: run {
         onVerificationFailed("Unable to launch Phone Verification without an Activity context.")
+        return
+    }
+    if (!isFirebaseInitialized(context)) {
+        onVerificationFailed(MISSING_FIREBASE_CONFIG_MSG)
         return
     }
     val callbacks = object : PhoneAuthProvider.OnVerificationStateChangedCallbacks() {
@@ -455,18 +493,22 @@ fun signInWithFacebookOAuth(
 }
 
 fun signOutFromFirebase(
-    credentialManager: CredentialManager,
+    credentialManager: CredentialManager?,
     scope: CoroutineScope,
     onSignOutComplete: () -> Unit = {}
 ) {
     scope.launch {
         withContext(NonCancellable) {
             try {
-                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+                credentialManager?.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                Firebase.auth.signOut()
+                try {
+                    Firebase.auth.signOut()
+                } catch (e: Exception) {
+                    Log.w("Auth", "Firebase signOut skipped: ${e.message}")
+                }
                 onSignOutComplete()
             }
         }

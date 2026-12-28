@@ -101,28 +101,50 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as VideoEarnApp
         setContent {
-            val auth = remember { Firebase.auth }
-            var currentUser by remember { mutableStateOf(auth.currentUser) }
-            var forceProfileSetup by remember { mutableStateOf(false) }
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
-            val credentialManager = remember(context) { CredentialManager.create(context) }
+            val firebaseReady = remember(context) { com.example.data.cloud.isFirebaseInitialized(context) }
+            val auth = remember(firebaseReady) {
+                if (firebaseReady) {
+                    try {
+                        Firebase.auth
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else {
+                    null
+                }
+            }
+            var currentUser by remember(auth) { mutableStateOf(auth?.currentUser) }
+            var forceProfileSetup by remember { mutableStateOf(false) }
+            val credentialManager = remember(context) {
+                try {
+                    CredentialManager.create(context)
+                } catch (_: Throwable) {
+                    null
+                }
+            }
 
             DisposableEffect(auth) {
-                val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-                    currentUser = firebaseAuth.currentUser
+                if (auth == null) {
+                    onDispose {}
+                } else {
+                    val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
+                        currentUser = firebaseAuth.currentUser
+                    }
+                    auth.addAuthStateListener(listener)
+                    onDispose { auth.removeAuthStateListener(listener) }
                 }
-                auth.addAuthStateListener(listener)
-                onDispose { auth.removeAuthStateListener(listener) }
             }
 
             val signedInUser = currentUser
             if (signedInUser == null) {
                 VideoEarnTheme(isBengali = true) {
                     AuthScreen(
+                        isFirebaseConfigured = firebaseReady,
                         onAuthSuccess = { isNewUser, authMode ->
                             forceProfileSetup = isNewUser || authMode == AuthMode.CREATE_ACCOUNT
-                            currentUser = auth.currentUser
+                            currentUser = auth?.currentUser
                         }
                     )
                 }

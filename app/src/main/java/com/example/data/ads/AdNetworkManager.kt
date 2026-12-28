@@ -82,28 +82,34 @@ class AdNetworkManager(private val context: Context) {
         if (_adState.value is AdState.Loading || rewardedAd != null) return
         _adState.value = AdState.Loading
         val request = AdRequest.Builder().build()
-        RewardedAd.load(
-            context,
-            adUnitId,
-            request,
-            object : RewardedAdLoadCallback() {
-                override fun onAdLoaded(ad: RewardedAd) {
-                    val ssvOptions = ServerSideVerificationOptions.Builder()
-                        .setUserId(userId)
-                        .setCustomData(nonce)
-                        .build()
-                    ad.setServerSideVerificationOptions(ssvOptions)
-                    rewardedAd = ad
-                    _adState.value = AdState.Ready
-                }
+        try {
+            RewardedAd.load(
+                context,
+                adUnitId,
+                request,
+                object : RewardedAdLoadCallback() {
+                    override fun onAdLoaded(ad: RewardedAd) {
+                        val ssvOptions = ServerSideVerificationOptions.Builder()
+                            .setUserId(userId)
+                            .setCustomData(nonce)
+                            .build()
+                        ad.setServerSideVerificationOptions(ssvOptions)
+                        rewardedAd = ad
+                        _adState.value = AdState.Ready
+                    }
 
-                override fun onAdFailedToLoad(loadAdError: LoadAdError) {
-                    rewardedAd = null
-                    Log.w(TAG, "Rewarded ad failed to load: ${loadAdError.message}")
-                    _adState.value = AdState.Error(loadAdError.message)
+                    override fun onAdFailedToLoad(loadAdError: LoadAdError) {
+                        rewardedAd = null
+                        Log.w(TAG, "Rewarded ad failed to load: ${loadAdError.message}")
+                        _adState.value = AdState.Error(loadAdError.message)
+                    }
                 }
-            }
-        )
+            )
+        } catch (e: Throwable) {
+            rewardedAd = null
+            Log.w(TAG, "RewardedAd.load unavailable: ${e.message}")
+            _adState.value = AdState.Error(e.localizedMessage ?: "Ad SDK unavailable")
+        }
     }
 
     fun showRewardedAd(

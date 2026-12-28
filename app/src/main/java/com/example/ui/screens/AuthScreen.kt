@@ -103,11 +103,18 @@ private val FacebookBlue = Color(0xFF1877F2)
 @Composable
 fun AuthScreen(
     onAuthSuccess: (isNewUser: Boolean, authMode: AuthMode) -> Unit,
+    isFirebaseConfigured: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val credentialManager = remember(context) { CredentialManager.create(context) }
+    val credentialManager = remember(context) {
+        try {
+            CredentialManager.create(context)
+        } catch (_: Throwable) {
+            null
+        }
+    }
 
     var isBengali by remember { mutableStateOf(true) }
     var authMode by remember { mutableStateOf(AuthMode.LOGIN) }
@@ -122,14 +129,16 @@ fun AuthScreen(
     var otpInput by remember { mutableStateOf("") }
     var resendCooldownSec by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        autoSignInJob = attemptAutoGoogleSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            onAuthSuccess = { onAuthSuccess(false, AuthMode.LOGIN) },
-            onUnauthenticated = {},
-            scope = scope
-        )
+    LaunchedEffect(isFirebaseConfigured) {
+        if (isFirebaseConfigured) {
+            autoSignInJob = attemptAutoGoogleSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { onAuthSuccess(false, AuthMode.LOGIN) },
+                onUnauthenticated = {},
+                scope = scope
+            )
+        }
     }
 
     LaunchedEffect(resendCooldownSec) {
@@ -296,6 +305,38 @@ fun AuthScreen(
                             infoMessage = null
                         }
                     )
+                }
+            }
+
+            if (!isFirebaseConfigured) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = GoldSecondaryDark.copy(alpha = 0.16f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("auth_missing_firebase_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = "Configuration missing",
+                            tint = GoldSecondaryDark,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (isBengali)
+                                "এই APK-এ Firebase কনফিগারেশন (app/google-services.json) যুক্ত নেই। রিয়েল লগইন চালু করতে GitHub Secrets-এ GOOGLE_SERVICES_JSON যোগ করে আবার APK বিল্ড করুন।"
+                            else
+                                "Firebase config (app/google-services.json) is missing in this APK build. Add GOOGLE_SERVICES_JSON to GitHub Secrets and rebuild to enable real sign-in.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
