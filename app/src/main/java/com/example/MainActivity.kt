@@ -98,31 +98,77 @@ import com.google.firebase.auth.auth
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        val app = application as VideoEarnApp
+        com.example.crash.CrashHandler.install(this)
+        com.example.crash.CrashHandler.recordStep(this, "MAIN_ONCREATE_START")
+
+        val app = application as? VideoEarnApp
+        val pendingReport = app?.startupFailureReport
+            ?: com.example.crash.CrashHandler.getPendingReportIfAny(this)
+        if (pendingReport != null) {
+            com.example.crash.CrashDiagnosticUi.attachTo(
+                activity = this,
+                report = pendingReport,
+                onClearAndRestart = {
+                    com.example.crash.CrashHandler.clearPendingReport(this)
+                    recreate()
+                }
+            )
+            return
+        }
+        if (app == null) {
+            val report = "VideoEarnApp instance is null. Application class was: ${application?.javaClass?.name}"
+            com.example.crash.CrashDiagnosticUi.attachTo(
+                activity = this,
+                report = report,
+                onClearAndRestart = {
+                    com.example.crash.CrashHandler.clearPendingReport(this)
+                    recreate()
+                }
+            )
+            return
+        }
+
+        try {
+            enableEdgeToEdge()
+            com.example.crash.CrashHandler.recordStep(this, "MAIN_EDGE_TO_EDGE_OK")
+        } catch (t: Throwable) {
+            com.example.crash.CrashHandler.recordStep(this, "MAIN_EDGE_TO_EDGE_SKIPPED: ${t.javaClass.simpleName}")
+        }
+
+        com.example.crash.CrashHandler.recordStep(this, "MAIN_SET_CONTENT_START")
         setContent {
             val scope = rememberCoroutineScope()
             val context = LocalContext.current
-            val firebaseReady = remember(context) { com.example.data.cloud.isFirebaseInitialized(context) }
+            val firebaseReady = remember(context) {
+                val ready = com.example.data.cloud.isFirebaseInitialized(context)
+                com.example.crash.CrashHandler.recordStep(context, "MAIN_FIREBASE_READY=$ready")
+                ready
+            }
             val auth = remember(firebaseReady) {
-                if (firebaseReady) {
+                val instance = if (firebaseReady) {
                     try {
                         Firebase.auth
-                    } catch (_: Throwable) {
+                    } catch (t: Throwable) {
+                        com.example.crash.CrashHandler.recordStep(context, "MAIN_FIREBASE_AUTH_ERR: ${t.javaClass.simpleName}")
                         null
                     }
                 } else {
                     null
                 }
+                com.example.crash.CrashHandler.recordStep(context, "MAIN_AUTH_NON_NULL=${instance != null}")
+                instance
             }
             var currentUser by remember(auth) { mutableStateOf(auth?.currentUser) }
             var forceProfileSetup by remember { mutableStateOf(false) }
             val credentialManager = remember(context) {
-                try {
+                val cm = try {
                     CredentialManager.create(context)
-                } catch (_: Throwable) {
+                } catch (t: Throwable) {
+                    com.example.crash.CrashHandler.recordStep(context, "MAIN_CRED_MGR_ERR: ${t.javaClass.simpleName}")
                     null
                 }
+                com.example.crash.CrashHandler.recordStep(context, "MAIN_CRED_MGR_NON_NULL=${cm != null}")
+                cm
             }
 
             DisposableEffect(auth) {
@@ -138,6 +184,9 @@ class MainActivity : ComponentActivity() {
             }
 
             val signedInUser = currentUser
+            LaunchedEffect(signedInUser?.uid) {
+                com.example.crash.CrashHandler.markStartupComplete(context)
+            }
             if (signedInUser == null) {
                 VideoEarnTheme(isBengali = true) {
                     AuthScreen(

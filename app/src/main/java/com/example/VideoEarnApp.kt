@@ -1,6 +1,8 @@
 package com.example
 
 import android.app.Application
+import android.content.Context
+import com.example.crash.CrashHandler
 import com.example.data.ads.AdNetworkManager
 import com.example.data.cloud.FirebaseCloudSyncRepository
 import com.example.data.local.VideoEarnDatabase
@@ -21,6 +23,10 @@ class VideoEarnApp : Application() {
     lateinit var uploadManager: VideoUploadManager
         private set
 
+    @Volatile
+    var startupFailureReport: String? = null
+        private set
+
     val cloudSync: FirebaseCloudSyncRepository? by lazy {
         if (com.example.data.cloud.isFirebaseInitialized(this)) {
             try {
@@ -35,14 +41,34 @@ class VideoEarnApp : Application() {
         }
     }
 
+    override fun attachBaseContext(base: Context?) {
+        super.attachBaseContext(base)
+        if (base != null) {
+            CrashHandler.install(base)
+            CrashHandler.beginStartupSession(base)
+            CrashHandler.recordStep(base, "APP_ATTACH_BASE_CONTEXT")
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
-        val database = VideoEarnDatabase.getInstance(this)
-        val prefs = AppPreferences(this)
-        val fraudEngine = FraudProtectionEngine()
-        val backendClient = RewardBackendClient()
-        repository = VideoEarnRepository(database.dao(), prefs, fraudEngine, backendClient)
-        adManager = AdNetworkManager(this)
-        uploadManager = VideoUploadManager(this)
+        CrashHandler.install(this)
+        CrashHandler.recordStep(this, "APP_ONCREATE_START")
+        try {
+            val database = VideoEarnDatabase.getInstance(this)
+            CrashHandler.recordStep(this, "APP_ROOM_INSTANCE_OK")
+            val prefs = AppPreferences(this)
+            CrashHandler.recordStep(this, "APP_PREFS_OK")
+            val fraudEngine = FraudProtectionEngine()
+            val backendClient = RewardBackendClient()
+            repository = VideoEarnRepository(database.dao(), prefs, fraudEngine, backendClient)
+            CrashHandler.recordStep(this, "APP_REPOSITORY_OK")
+            adManager = AdNetworkManager(this)
+            CrashHandler.recordStep(this, "APP_AD_MANAGER_OK")
+            uploadManager = VideoUploadManager(this)
+            CrashHandler.recordStep(this, "APP_UPLOAD_MANAGER_OK")
+        } catch (t: Throwable) {
+            startupFailureReport = CrashHandler.recordStartupFailure(this, "VideoEarnApp.onCreate", t)
+        }
     }
 }

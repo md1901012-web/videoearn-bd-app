@@ -19,3 +19,16 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+
+# Keep Room databases and WorkManager internal database constructor
+-keep class * extends androidx.room.RoomDatabase
+-keep class androidx.work.impl.WorkDatabase_Impl { <init>(); }
+
+# Keep Firebase Auth and Firestore reflection metadata for release builds
+-keepattributes Signature
+-keepattributes *Annotation*
+-keep class com.google.firebase.auth.** { *; }
+-dontwarn com.google.firebase.auth.**
+-keep class com.google.firebase.firestore.** { *; }
+-dontwarn com.google.firebase.firestore.**
+
