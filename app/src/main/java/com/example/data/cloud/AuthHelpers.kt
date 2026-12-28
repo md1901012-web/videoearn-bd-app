@@ -430,17 +430,17 @@ fun startPhoneOtpVerification(
         }
     }
 
-    val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
-        .setPhoneNumber(phoneNumberE164)
-        .setTimeout(60L, TimeUnit.SECONDS)
-        .setActivity(activity)
-        .setCallbacks(callbacks)
-    if (resendToken != null) {
-        builder.setForceResendingToken(resendToken)
-    }
     try {
+        val builder = PhoneAuthOptions.newBuilder(Firebase.auth)
+            .setPhoneNumber(phoneNumberE164)
+            .setTimeout(60L, TimeUnit.SECONDS)
+            .setActivity(activity)
+            .setCallbacks(callbacks)
+        if (resendToken != null) {
+            builder.setForceResendingToken(resendToken)
+        }
         PhoneAuthProvider.verifyPhoneNumber(builder.build())
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         Log.e("Auth", "verifyPhoneNumber threw synchronously", e)
         onVerificationFailed(AuthValidation.mapAuthError(e, AuthProviderKind.PHONE))
     }
@@ -453,6 +453,10 @@ fun verifyPhoneOtpCode(
     onAuthSuccess: (isNewUser: Boolean) -> Unit,
     onAuthError: (String) -> Unit
 ) {
+    if (verificationId.isBlank()) {
+        onAuthError("OTP সেশন পাওয়া যায়নি। দয়া করে আবার 'OTP কোড পাঠান' চাপুন।")
+        return
+    }
     if (!AuthValidation.isValidOtpCode(otpCode)) {
         onAuthError("৬ সংখ্যার সঠিক OTP কোড লিখুন / Enter the 6-digit OTP code.")
         return
@@ -465,7 +469,7 @@ fun verifyPhoneOtpCode(
             onAuthSuccess(isNew)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.e("Auth", "OTP code sign-in failed", e)
             onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.PHONE))
         }

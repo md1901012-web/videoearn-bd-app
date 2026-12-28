@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
                     )
                     val needsProfileSetup by vm.needsProfileSetup.collectAsStateWithLifecycle()
                     val isProfileSaving by vm.isProfileSaving.collectAsStateWithLifecycle()
+                    val profileSaveError by vm.profileSaveError.collectAsStateWithLifecycle()
                     val userProfile by vm.userProfile.collectAsStateWithLifecycle()
                     val avatarUri by vm.profileAvatarUri.collectAsStateWithLifecycle()
 
@@ -236,6 +237,8 @@ class MainActivity : ComponentActivity() {
                                 initialPhotoUrl = avatarUri,
                                 isCloudinaryConfigured = vm.isCloudinaryConfigured,
                                 isSaving = isProfileSaving,
+                                saveError = profileSaveError,
+                                onClearSaveError = { vm.clearProfileSaveError() },
                                 onSaveProfile = { name, username, bio, pickedAvatarUri ->
                                     vm.completeProfileSetup(
                                         displayName = name,
@@ -246,8 +249,7 @@ class MainActivity : ComponentActivity() {
                                     )
                                 },
                                 onSkip = {
-                                    forceProfileSetup = false
-                                    vm.skipProfileSetup()
+                                    vm.skipProfileSetup { forceProfileSetup = false }
                                 }
                             )
                         }

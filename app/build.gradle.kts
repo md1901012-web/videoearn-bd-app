@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.videoearnbd.vkrqzm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 2
-    versionName = "1.1-diag"
+    versionCode = 3
+    versionName = "1.2"
 
     // Google Mobile Ads official public test App ID for safe preview builds.
     // Replace with your live AdMob App ID before Play Store release.

@@ -119,19 +119,44 @@ class FirebaseCloudSyncRepository(private val db: FirebaseFirestore) {
         val docPath = "users/$uid"
         return try {
             val docRef = db.collection("users").document(uid)
-            val updates = mutableMapOf<String, Any>(
-                "username" to displayName.trim().ifBlank { "Creator BD" }.take(50),
-                "bio" to bio.trim().take(200),
-                "updatedAt" to FieldValue.serverTimestamp()
-            )
-            if (!handle.isNullOrBlank()) {
-                val normalized = if (handle.startsWith("@")) handle else "@$handle"
-                updates["handle"] = normalized.take(40)
+            val safeName = displayName.trim().ifBlank { "Creator BD" }.take(50)
+            val safeBio = bio.trim().take(200)
+            val safeHandle = handle?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+                (if (raw.startsWith("@")) raw else "@$raw").take(40)
             }
-            if (avatarUrl != null && (avatarUrl.isBlank() || avatarUrl.startsWith("https://"))) {
-                updates["avatarUrl"] = avatarUrl.take(500)
+            val safeAvatar = avatarUrl?.trim()?.takeIf { it.isBlank() || it.startsWith("https://") }?.take(500)
+
+            val snapshot = docRef.get().await()
+            if (!snapshot.exists()) {
+                val createPayload = mapOf(
+                    "userId" to uid,
+                    "username" to safeName,
+                    "handle" to (safeHandle ?: "@creator_${uid.takeLast(4)}"),
+                    "bio" to safeBio,
+                    "avatarUrl" to safeAvatar.orEmpty(),
+                    "balance" to 0L,
+                    "followersCount" to 0L,
+                    "followingCount" to 0L,
+                    "strikeCount" to 0L,
+                    "accountStatus" to "ACTIVE",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(createPayload).await()
+            } else {
+                val updates = mutableMapOf<String, Any>(
+                    "username" to safeName,
+                    "bio" to safeBio,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                if (safeHandle != null) {
+                    updates["handle"] = safeHandle
+                }
+                if (safeAvatar != null) {
+                    updates["avatarUrl"] = safeAvatar
+                }
+                docRef.update(updates).await()
             }
-            docRef.update(updates).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

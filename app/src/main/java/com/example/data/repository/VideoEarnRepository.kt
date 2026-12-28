@@ -188,11 +188,16 @@ class VideoEarnRepository(
             dao.upsertRewardConfig(RewardConfigEntity())
         }
         val safeName = displayName.trim().ifBlank { "Creator BD" }.take(36)
-        val handleBase = email.substringBefore("@")
+        val rawHandleBase = if (email.contains("@")) {
+            email.substringBefore("@")
+        } else {
+            val digits = email.filter { it.isDigit() }
+            if (digits.length >= 4) "user_${digits.takeLast(4)}" else "creator_${cleanUid.takeLast(4)}"
+        }
             .lowercase(Locale.US)
             .filter { it.isLetterOrDigit() || it == '.' || it == '_' }
             .take(18)
-            .ifBlank { "creator_${cleanUid.takeLast(4)}" }
+        val handleBase = if (rawHandleBase.length >= 3) rawHandleBase else "creator_${cleanUid.takeLast(4)}"
         val existingUser = dao.getUser(cleanUid)
         if (existingUser == null) {
             val code = fraudEngine.generateReferralCode("BD")

@@ -43,6 +43,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -73,21 +74,38 @@ fun ProfileSetupScreen(
     initialPhotoUrl: String,
     isCloudinaryConfigured: Boolean,
     isSaving: Boolean,
+    saveError: String? = null,
+    onClearSaveError: () -> Unit = {},
     onSaveProfile: (name: String, username: String, bio: String, pickedAvatarUri: Uri?) -> Unit,
     onSkip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var displayName by remember(initialName) { mutableStateOf(initialName) }
-    var username by remember(initialUsername) { mutableStateOf(initialUsername.removePrefix("@")) }
-    var bio by remember { mutableStateOf("") }
-    var pickedAvatarUri by remember { mutableStateOf<Uri?>(null) }
-    var validationError by remember { mutableStateOf<String?>(null) }
+    var displayName by remember(uid) { mutableStateOf(initialName) }
+    var username by remember(uid) { mutableStateOf(initialUsername.removePrefix("@")) }
+    var nameEdited by remember(uid) { mutableStateOf(false) }
+    var usernameEdited by remember(uid) { mutableStateOf(false) }
+    var bio by remember(uid) { mutableStateOf("") }
+    var pickedAvatarUri by remember(uid) { mutableStateOf<Uri?>(null) }
+    var validationError by remember(uid) { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(initialName) {
+        if (!nameEdited && initialName.isNotBlank()) {
+            displayName = initialName
+        }
+    }
+    LaunchedEffect(initialUsername) {
+        if (!usernameEdited && initialUsername.isNotBlank()) {
+            username = initialUsername.removePrefix("@")
+        }
+    }
 
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             pickedAvatarUri = uri
+            validationError = null
+            onClearSaveError()
         }
     }
 
@@ -130,9 +148,13 @@ fun ProfileSetupScreen(
                 modifier = Modifier
                     .size(104.dp)
                     .clickable {
-                        photoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        try {
+                            photoPicker.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        } catch (_: Throwable) {
+                            validationError = "ফোনের গ্যালারি খোলা যায়নি। আবার চেষ্টা করুন।"
+                        }
                     }
                     .testTag("setup_pick_avatar_button"),
                 contentAlignment = Alignment.Center
@@ -216,11 +238,14 @@ fun ProfileSetupScreen(
                 }
             }
 
-            if (validationError != null) {
+            val activeError = validationError ?: saveError
+            if (activeError != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = StatusDanger.copy(alpha = 0.16f),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("setup_error_banner")
                 ) {
                     Row(
                         modifier = Modifier.padding(10.dp),
@@ -229,7 +254,7 @@ fun ProfileSetupScreen(
                     ) {
                         Icon(Icons.Filled.ErrorOutline, contentDescription = null, tint = StatusDanger)
                         Text(
-                            text = validationError.orEmpty(),
+                            text = activeError,
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White
                         )
@@ -250,7 +275,14 @@ fun ProfileSetupScreen(
                 ) {
                     OutlinedTextField(
                         value = displayName,
-                        onValueChange = { if (it.length <= 36) displayName = it },
+                        onValueChange = {
+                            if (it.length <= 36) {
+                                nameEdited = true
+                                displayName = it
+                                validationError = null
+                                onClearSaveError()
+                            }
+                        },
                         label = { Text("আপনার নাম / Display Name") },
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null, tint = EmeraldPrimaryDark) },
@@ -263,9 +295,12 @@ fun ProfileSetupScreen(
                     OutlinedTextField(
                         value = username,
                         onValueChange = { input ->
+                            usernameEdited = true
                             username = input.removePrefix("@").lowercase().filter {
                                 it.isLetterOrDigit() || it == '.' || it == '_'
                             }.take(24)
+                            validationError = null
+                            onClearSaveError()
                         },
                         label = { Text("ইউজারনেম / Username") },
                         singleLine = true,
@@ -284,7 +319,13 @@ fun ProfileSetupScreen(
 
                     OutlinedTextField(
                         value = bio,
-                        onValueChange = { if (it.length <= 160) bio = it },
+                        onValueChange = {
+                            if (it.length <= 160) {
+                                bio = it
+                                validationError = null
+                                onClearSaveError()
+                            }
+                        },
                         label = { Text("সংক্ষিপ্ত পরিচিতি / Bio (ঐচ্ছিক)") },
                         minLines = 2,
                         colors = setupTextFieldColors(),
@@ -298,6 +339,7 @@ fun ProfileSetupScreen(
             Button(
                 onClick = {
                     validationError = null
+                    onClearSaveError()
                     if (!AuthValidation.isValidDisplayName(displayName)) {
                         validationError = "নাম কমপক্ষে ২ অক্ষরের হতে হবে / Name must be 2–36 characters."
                         return@Button

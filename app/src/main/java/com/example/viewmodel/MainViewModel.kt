@@ -101,6 +101,13 @@ class MainViewModel(
     private val _isProfileSaving = MutableStateFlow(false)
     val isProfileSaving: StateFlow<Boolean> = _isProfileSaving.asStateFlow()
 
+    private val _profileSaveError = MutableStateFlow<String?>(null)
+    val profileSaveError: StateFlow<String?> = _profileSaveError.asStateFlow()
+
+    fun clearProfileSaveError() {
+        _profileSaveError.value = null
+    }
+
     private val _followedCloudIds = MutableStateFlow<Set<String>>(emptySet())
     val followedCloudIds: StateFlow<Set<String>> = _followedCloudIds.asStateFlow()
 
@@ -822,11 +829,28 @@ class MainViewModel(
         )
     }
 
-    fun skipProfileSetup() {
-        val uid = _activeUid.value ?: return
+    fun skipProfileSetup(onDone: () -> Unit = {}) {
         viewModelScope.launch {
-            repository.prefs.setProfileSetupComplete(uid, true)
+            val uid = _activeUid.value ?: run {
+                val contactHint = authEmail?.takeIf { it.isNotBlank() } ?: authPhoneNumber.orEmpty()
+                if (!authUid.isNullOrBlank()) {
+                    repository.ensureSeededForAuthUser(
+                        firebaseUid = authUid,
+                        displayName = authDisplayName.orEmpty(),
+                        email = contactHint
+                    ).also { _activeUid.value = it }
+                } else {
+                    repository.ensureSeeded().also { _activeUid.value = it }
+                }
+            }
+            try {
+                repository.prefs.setProfileSetupComplete(uid, true)
+            } catch (_: Throwable) {
+                // Non-fatal: still let user proceed into the app.
+            }
+            _profileSaveError.value = null
             _needsProfileSetup.value = false
+            onDone()
         }
     }
 
@@ -854,10 +878,16 @@ class MainViewModel(
         markSetupComplete: Boolean,
         onDone: () -> Unit
     ) {
-        val uid = _activeUid.value ?: return
+        _profileSaveError.value = null
         val cleanHandle = if (!handle.isNullOrBlank()) {
             AuthValidation.normalizeUsername(handle).getOrElse { err ->
-                emitToast(err.message ?: "Invalid username")
+                val msg = err.message ?: if (language.value == AppLanguage.BENGALI) {
+                    "সঠিক ইউজারনেম দিন।"
+                } else {
+                    "Invalid username."
+                }
+                _profileSaveError.value = msg
+                emitToast(msg)
                 return
             }
         } else {
@@ -865,53 +895,106 @@ class MainViewModel(
         }
         viewModelScope.launch {
             _isProfileSaving.value = true
-            var resolvedLocalAvatar: String? = null
-            var resolvedCloudAvatar: String? = null
-            if (pickedAvatarUri != null) {
-                uploadManager.uploadMedia(pickedAvatarUri) { _, _, _, _, _ -> }
-                    .onSuccess { uploaded ->
-                        resolvedLocalAvatar = uploaded.mediaUrl
-                        if (uploaded.mode == UploadStorageMode.CLOUDINARY_CLOUD && uploaded.mediaUrl.startsWith("https://")) {
-                            resolvedCloudAvatar = uploaded.mediaUrl
-                        }
-                    }
-                    .onFailure {
-                        emitToast(
-                            if (language.value == AppLanguage.BENGALI) "প্রোফাইল ছবি সেভ করা যায়নি।"
-                            else "Could not save profile photo."
+            try {
+                val uid = _activeUid.value ?: runCatching {
+                    val contactHint = authEmail?.takeIf { it.isNotBlank() } ?: authPhoneNumber.orEmpty()
+                    if (!authUid.isNullOrBlank()) {
+                        repository.ensureSeededForAuthUser(
+                            firebaseUid = authUid,
+                            displayName = authDisplayName.orEmpty(),
+                            email = contactHint
                         )
-                    }
-            }
-            if (resolvedLocalAvatar != null) {
-                repository.prefs.setAvatarUri(uid, resolvedLocalAvatar)
-            }
-            repository.updateProfile(uid, displayName, bio, cleanHandle)
-                .onSuccess {
-                    if (cloudSync != null && !authUid.isNullOrBlank()) {
-                        cloudSync.updateCloudProfile(
-                            displayName = displayName,
-                            bio = bio,
-                            handle = cleanHandle,
-                            avatarUrl = resolvedCloudAvatar
-                        )
-                    }
-                    if (markSetupComplete) {
-                        repository.prefs.setProfileSetupComplete(uid, true)
-                        _needsProfileSetup.value = false
-                    }
-                    val savedMsg = if (resolvedLocalAvatar != null && resolvedCloudAvatar == null) {
-                        if (language.value == AppLanguage.BENGALI)
-                            "প্রোফাইল আপডেট হয়েছে! (ছবিটি আপাতত শুধু এই ফোনে দেখাবে)"
-                        else
-                            "Profile saved! (Photo stored locally until Cloudinary is set up)"
                     } else {
-                        if (language.value == AppLanguage.BENGALI) "প্রোফাইল আপডেট হয়েছে!" else "Profile updated!"
+                        repository.ensureSeeded()
                     }
-                    emitToast(savedMsg)
-                    onDone()
+                }.getOrElse { err ->
+                    val msg = err.localizedMessage ?: if (language.value == AppLanguage.BENGALI) {
+                        "অ্যাকাউন্ট প্রস্তুত হচ্ছে, একটু পর আবার চেষ্টা করুন।"
+                    } else {
+                        "Account is still initializing. Please try again."
+                    }
+                    _profileSaveError.value = msg
+                    emitToast(msg)
+                    return@launch
+                }.also { _activeUid.value = it }
+
+                var resolvedLocalAvatar: String? = null
+                var resolvedCloudAvatar: String? = null
+                if (pickedAvatarUri != null) {
+                    uploadManager.uploadMedia(pickedAvatarUri) { _, _, _, _, _ -> }
+                        .onSuccess { uploaded ->
+                            resolvedLocalAvatar = uploaded.mediaUrl
+                            if (uploaded.mode == UploadStorageMode.CLOUDINARY_CLOUD && uploaded.mediaUrl.startsWith("https://")) {
+                                resolvedCloudAvatar = uploaded.mediaUrl
+                            }
+                        }
+                        .onFailure {
+                            emitToast(
+                                if (language.value == AppLanguage.BENGALI) "প্রোফাইল ছবি সেভ করা যায়নি।"
+                                else "Could not save profile photo."
+                            )
+                        }
                 }
-                .onFailure { emitToast(it.localizedMessage ?: "Update failed") }
-            _isProfileSaving.value = false
+                if (resolvedLocalAvatar != null) {
+                    runCatching { repository.prefs.setAvatarUri(uid, resolvedLocalAvatar) }
+                }
+                repository.updateProfile(uid, displayName, bio, cleanHandle)
+                    .onSuccess {
+                        var cloudSyncFailedMsg: String? = null
+                        if (cloudSync != null && !authUid.isNullOrBlank()) {
+                            cloudSync.updateCloudProfile(
+                                displayName = displayName,
+                                bio = bio,
+                                handle = cleanHandle,
+                                avatarUrl = resolvedCloudAvatar
+                            ).onFailure { err ->
+                                cloudSyncFailedMsg = err.localizedMessage
+                            }
+                        }
+                        if (markSetupComplete) {
+                            runCatching { repository.prefs.setProfileSetupComplete(uid, true) }
+                            _needsProfileSetup.value = false
+                        }
+                        val savedMsg = when {
+                            cloudSyncFailedMsg != null -> {
+                                if (language.value == AppLanguage.BENGALI)
+                                    "প্রোফাইল ফোনে সেভ হয়েছে, কিন্তু ক্লাউড সিঙ্কে সমস্যা হয়েছে: $cloudSyncFailedMsg"
+                                else
+                                    "Profile saved on device, cloud sync failed: $cloudSyncFailedMsg"
+                            }
+                            resolvedLocalAvatar != null && resolvedCloudAvatar == null -> {
+                                if (language.value == AppLanguage.BENGALI)
+                                    "প্রোফাইল আপডেট হয়েছে! (ছবিটি আপাতত শুধু এই ফোনে দেখাবে)"
+                                else
+                                    "Profile saved! (Photo stored locally until Cloudinary is set up)"
+                            }
+                            else -> {
+                                if (language.value == AppLanguage.BENGALI) "প্রোফাইল আপডেট হয়েছে!" else "Profile updated!"
+                            }
+                        }
+                        emitToast(savedMsg)
+                        onDone()
+                    }
+                    .onFailure { err ->
+                        val msg = err.localizedMessage ?: if (language.value == AppLanguage.BENGALI) {
+                            "প্রোফাইল সংরক্ষণ করা যায়নি।"
+                        } else {
+                            "Could not save profile."
+                        }
+                        _profileSaveError.value = msg
+                        emitToast(msg)
+                    }
+            } catch (t: Throwable) {
+                val msg = t.localizedMessage ?: if (language.value == AppLanguage.BENGALI) {
+                    "প্রোফাইল সংরক্ষণের সময় সমস্যা হয়েছে।"
+                } else {
+                    "Unexpected error while saving profile."
+                }
+                _profileSaveError.value = msg
+                emitToast(msg)
+            } finally {
+                _isProfileSaving.value = false
+            }
         }
     }
 
