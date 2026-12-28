@@ -499,13 +499,13 @@ fun AuthScreen(
                                             },
                                             onAuthError = { msg ->
                                                 loadingProvider = null
-                                                showGoogleOAuthFallback = true
+                                                showGoogleOAuthFallback = isFirebaseConfigured
                                                 errorMessage = msg
                                             },
                                             scope = scope,
                                             onAuthCancelled = { diagnosticHint ->
                                                 loadingProvider = null
-                                                showGoogleOAuthFallback = true
+                                                showGoogleOAuthFallback = isFirebaseConfigured
                                                 errorMessage = diagnosticHint ?: if (isBengali) {
                                                     "Google লগইন বাতিল হয়েছে। আবার চেষ্টা করুন অথবা নিচের 'Browser দিয়ে Google লগইন করুন' বাটনটি চাপুন।"
                                                 } else {

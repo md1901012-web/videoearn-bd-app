@@ -232,13 +232,16 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "Building Signed Release APK..."
+            if [ "$KEY_ALIAS" != "upload" ]; then
+              echo "::warning::app/build.gradle.kts expects keyAlias='upload' for release signing, but KEY_ALIAS='$KEY_ALIAS'. Release signing may fail unless the keystore alias is 'upload'."
+            fi
             echo "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > my-upload-key.jks
             ./gradlew :app:assembleRelease --no-daemon --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
             APK_TYPE="Signed Release APK"
             SIGN_KEYSTORE="my-upload-key.jks"
             SIGN_PASS="$STORE_PASSWORD"
-            SIGN_ALIAS="$KEY_ALIAS"
+            SIGN_ALIAS="upload"
           else
             echo "No release keystore secrets configured — building installable Debug-Signed APK..."
             ./gradlew :app:assembleDebug --no-daemon --stacktrace
@@ -251,8 +254,8 @@ jobs:
           echo "apk_type=$APK_TYPE" >> "$GITHUB_OUTPUT"
           ls -lh VideoEarnBD.apk
 
-          SIGNER_SHA1="$(keytool -list -v -keystore "$SIGN_KEYSTORE" -storepass "$SIGN_PASS" -alias "$SIGN_ALIAS" 2>/dev/null | awk '/SHA1:/{print $2; exit}')"
-          SIGNER_SHA256="$(keytool -list -v -keystore "$SIGN_KEYSTORE" -storepass "$SIGN_PASS" -alias "$SIGN_ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}')"
+          SIGNER_SHA1="$(LC_ALL=C keytool -list -v -keystore "$SIGN_KEYSTORE" -storepass "$SIGN_PASS" -alias "$SIGN_ALIAS" 2>/dev/null | awk '/SHA1:/{print $2; exit}')"
+          SIGNER_SHA256="$(LC_ALL=C keytool -list -v -keystore "$SIGN_KEYSTORE" -storepass "$SIGN_PASS" -alias "$SIGN_ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}')"
           SIGNER_SHA1_NORM="$(printf '%s' "$SIGNER_SHA1" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
           echo "signer_sha1=${SIGNER_SHA1:-unknown}" >> "$GITHUB_OUTPUT"
 
