@@ -1,4 +1,6 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.security.KeyStore
+import java.security.MessageDigest
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +18,8 @@ android {
     applicationId = "com.aistudio.videoearnbd.vkrqzm"
     minSdk = 24
     targetSdk = 37
-    versionCode = 3
-    versionName = "1.2"
+    versionCode = 4
+    versionName = "1.3"
 
     // Google Mobile Ads official public test App ID for safe preview builds.
     // Replace with your live AdMob App ID before Play Store release.
@@ -116,6 +118,85 @@ secrets {
 }
 
 googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
+
+// Hard guardrail: refuse to build a debug APK with the wrong Firebase project or wrong debug keystore SHA-1.
+val verifyFirebaseAndSigningIdentity by tasks.registering {
+  group = "verification"
+  description = "Verifies app/google-services.json and debug.keystore match gen-lang-client-0692126933 and expected SHA-1."
+  val gsFile = file("google-services.json")
+  val ksFile = rootProject.file("debug.keystore")
+  doLast {
+    val expectedPkg = "com.aistudio.videoearnbd.vkrqzm"
+    val expectedProjectId = "gen-lang-client-0692126933"
+    val expectedSha1Norm = "9f55234e56d1791c88de6a2a28e564ac3031d502"
+
+    if (!gsFile.isFile) {
+      throw GradleException("MISSING app/google-services.json! Expected Firebase project: $expectedProjectId")
+    }
+    @Suppress("UNCHECKED_CAST")
+    val parsed = groovy.json.JsonSlurper().parse(gsFile) as Map<String, Any?>
+    @Suppress("UNCHECKED_CAST")
+    val projectInfo = parsed["project_info"] as? Map<String, Any?>
+    val actualProjectId = projectInfo?.get("project_id")?.toString().orEmpty()
+    if (actualProjectId != expectedProjectId) {
+      throw GradleException(
+        "WRONG FIREBASE PROJECT in app/google-services.json! Actual='$actualProjectId', Expected='$expectedProjectId'. " +
+          "Do NOT use regal-airship-jlhpf."
+      )
+    }
+    @Suppress("UNCHECKED_CAST")
+    val clients = (parsed["client"] as? List<Map<String, Any?>>).orEmpty()
+    val matchingClient = clients.firstOrNull { client ->
+      @Suppress("UNCHECKED_CAST")
+      val clientInfo = client["client_info"] as? Map<String, Any?>
+      @Suppress("UNCHECKED_CAST")
+      val androidInfo = clientInfo?.get("android_client_info") as? Map<String, Any?>
+      androidInfo?.get("package_name")?.toString() == expectedPkg
+    } ?: throw GradleException(
+      "WRONG PACKAGE in app/google-services.json! Expected package_name='$expectedPkg' inside project '$expectedProjectId'."
+    )
+    @Suppress("UNCHECKED_CAST")
+    val oauthClients = (matchingClient["oauth_client"] as? List<Map<String, Any?>>).orEmpty()
+    val hasWebClient = oauthClients.any { (it["client_type"] as? Number)?.toInt() == 3 }
+    if (!hasWebClient) {
+      throw GradleException("app/google-services.json is missing Web OAuth client (client_type=3) for project '$expectedProjectId'.")
+    }
+    val hasExpectedSha1 = oauthClients.any { client ->
+      @Suppress("UNCHECKED_CAST")
+      val androidInfo = client["android_info"] as? Map<String, Any?>
+      val hash = androidInfo?.get("certificate_hash")?.toString()?.replace(":", "")?.lowercase().orEmpty()
+      (client["client_type"] as? Number)?.toInt() == 1 && hash == expectedSha1Norm
+    }
+    if (!hasExpectedSha1) {
+      throw GradleException(
+        "app/google-services.json is missing Android OAuth SHA-1 '$expectedSha1Norm' for package '$expectedPkg'."
+      )
+    }
+
+    if (!ksFile.isFile) {
+      throw GradleException("MISSING debug.keystore! Cannot verify expected SHA-1 '$expectedSha1Norm'.")
+    }
+    val ks = KeyStore.getInstance(KeyStore.getDefaultType())
+    ksFile.inputStream().use { input -> ks.load(input, "android".toCharArray()) }
+    val cert = ks.getCertificate("androiddebugkey")
+      ?: throw GradleException("debug.keystore is missing alias 'androiddebugkey'.")
+    val actualSha1Norm = MessageDigest.getInstance("SHA-1")
+      .digest(cert.encoded)
+      .joinToString("") { b -> "%02x".format(b) }
+    if (actualSha1Norm != expectedSha1Norm) {
+      val actualColon = actualSha1Norm.chunked(2).joinToString(":") { it.uppercase() }
+      val expectedColon = expectedSha1Norm.chunked(2).joinToString(":") { it.uppercase() }
+      throw GradleException(
+        "WRONG debug.keystore SHA-1! Actual='$actualColon', Expected='$expectedColon'. " +
+          "Restore the matching keystore via debug.keystore.base64 / DEBUG_KEYSTORE_BASE64."
+      )
+    }
+  }
+}
+
+tasks.matching { it.name == "preDebugBuild" }.configureEach {
+  dependsOn(verifyFirebaseAndSigningIdentity)
+}
 
 // Some unused dependencies are commented out below instead of being removed.
 // This makes it easy to add them back in the future if needed.

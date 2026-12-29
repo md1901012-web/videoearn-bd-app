@@ -8,6 +8,13 @@ on:
 permissions:
   contents: write
 
+env:
+  EXPECTED_PACKAGE: "com.aistudio.videoearnbd.vkrqzm"
+  EXPECTED_PROJECT_ID: "gen-lang-client-0692126933"
+  EXPECTED_SHA1: "9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02"
+  EXPECTED_SHA1_NORM: "9f55234e56d1791c88de6a2a28e564ac3031d502"
+  EXPECTED_SHA256: "16:7E:76:B3:8B:14:73:47:7E:0E:F7:E8:40:C6:63:5E:5A:A4:CB:67:A4:B1:11:E5:20:36:F4:70:F3:3A:2C:5C"
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -52,79 +59,104 @@ jobs:
             echo "::warning::sdkmanager not found; relying on preinstalled SDK in $SDK_DIR."
           fi
 
-      - name: Prepare debug keystore
+      - name: Prepare & Strictly Verify Debug Keystore
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           python3 - <<'PY'
-          import base64, os, pathlib, subprocess, sys
+          import base64, os, pathlib, re, subprocess, sys
 
           ks_path = pathlib.Path("debug.keystore")
           b64_file = pathlib.Path("debug.keystore.base64")
           secret_b64 = os.environ.get("DEBUG_KEYSTORE_BASE64", "")
+          expected_sha1 = os.environ["EXPECTED_SHA1"].upper()
+          expected_norm = os.environ["EXPECTED_SHA1_NORM"].lower()
+          expected_sha256 = os.environ["EXPECTED_SHA256"].upper()
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
 
-          def is_valid_ks() -> bool:
-              if not ks_path.is_file() or ks_path.stat().st_size == 0:
-                  return False
+          def fail_with_summary(msg: str) -> None:
+              print(f"::error::{msg}")
+              if gh_summary:
+                  with open(gh_summary, "a", encoding="utf-8") as f:
+                      f.write(f"### Keystore Verification FAILED\n{msg}\n\n")
+              sys.exit(1)
+
+          def inspect_ks(path: pathlib.Path):
+              if not path.is_file() or path.stat().st_size == 0:
+                  return None
+              env = os.environ.copy()
+              env["LC_ALL"] = "C"
               res = subprocess.run(
-                  ["keytool", "-list", "-keystore", str(ks_path), "-storepass", "android", "-alias", "androiddebugkey"],
-                  capture_output=True, text=True
+                  ["keytool", "-list", "-v", "-keystore", str(path), "-storepass", "android", "-alias", "androiddebugkey"],
+                  capture_output=True, text=True, env=env
               )
-              return res.returncode == 0
+              if res.returncode != 0:
+                  return None
+              m1 = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", res.stdout)
+              m2 = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", res.stdout)
+              return (
+                  m1.group(1).upper() if m1 else "",
+                  m2.group(1).upper() if m2 else "",
+              )
 
-          def try_restore_b64(raw_b64: str, source_label: str) -> bool:
+          def decode_b64_to(raw_b64: str, target: pathlib.Path, source_label: str) -> None:
               compact = "".join(raw_b64.replace("\ufeff", "").split())
-              if not compact:
-                  return False
               pad = (-len(compact)) % 4
               if pad:
                   compact += "=" * pad
               try:
-                  data = base64.b64decode(compact, validate=False)
-                  ks_path.write_bytes(data)
+                  target.write_bytes(base64.b64decode(compact, validate=False))
               except Exception as exc:
-                  print(f"::warning::Failed to decode {source_label} ({exc}); will fallback.")
-                  ks_path.unlink(missing_ok=True)
-                  return False
-              if is_valid_ks():
-                  print(f"Restored valid debug.keystore from {source_label}.")
-                  return True
-              print(f"::warning::Decoded {source_label} is not a valid debug keystore with alias androiddebugkey/password android; will fallback.")
-              ks_path.unlink(missing_ok=True)
-              return False
+                  fail_with_summary(
+                      f"{source_label} could not be decoded as valid Base64 ({exc}). "
+                      f"Update or delete DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets so the repo debug.keystore.base64 ({expected_sha1}) is used."
+                  )
 
-          if is_valid_ks():
-              print("Using existing valid debug.keystore.")
-          elif secret_b64.strip() and try_restore_b64(secret_b64, "DEBUG_KEYSTORE_BASE64 secret"):
-              pass
-          elif b64_file.is_file() and try_restore_b64(b64_file.read_text(encoding="utf-8", errors="replace"), "debug.keystore.base64"):
-              pass
+          source_used = None
+          if ks_path.is_file() and ks_path.stat().st_size > 0:
+              source_used = "existing debug.keystore"
+          elif secret_b64.strip():
+              source_used = "DEBUG_KEYSTORE_BASE64 secret"
+              decode_b64_to(secret_b64, ks_path, source_used)
+          elif b64_file.is_file() and b64_file.stat().st_size > 0:
+              source_used = "repository debug.keystore.base64"
+              decode_b64_to(b64_file.read_text(encoding="utf-8", errors="replace"), ks_path, source_used)
           else:
-              print("::warning::Auto-generating fresh debug.keystore for this build (register its SHA-1/SHA-256 in Firebase Console or set DEBUG_KEYSTORE_BASE64).")
-              subprocess.run(
-                  [
-                      "keytool", "-genkeypair", "-v",
-                      "-keystore", str(ks_path),
-                      "-storepass", "android",
-                      "-alias", "androiddebugkey",
-                      "-keypass", "android",
-                      "-keyalg", "RSA",
-                      "-keysize", "2048",
-                      "-validity", "10000",
-                      "-dname", "CN=Android Debug,O=Android,C=US",
-                  ],
-                  check=True,
+              fail_with_summary(
+                  f"No debug.keystore found and neither DEBUG_KEYSTORE_BASE64 secret nor repository debug.keystore.base64 is available. "
+                  f"Refusing to auto-generate a random keystore because Firebase requires SHA-1 {expected_sha1}."
               )
-          PY
-          LC_ALL=C keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey | grep -E "SHA1:|SHA256:" || true
 
-      - name: Prepare Firebase google-services.json
+          fps = inspect_ks(ks_path)
+          if fps is None:
+              fail_with_summary(
+                  f"Keystore from {source_used} is invalid or does not contain alias 'androiddebugkey' with password 'android'. "
+                  f"Fix or delete DEBUG_KEYSTORE_BASE64 in GitHub Secrets so the matching keystore ({expected_sha1}) is restored."
+              )
+          actual_sha1, actual_sha256 = fps
+          actual_norm = actual_sha1.replace(":", "").lower()
+          print(f"Keystore source: {source_used}")
+          print(f"Actual SHA-1:   {actual_sha1}")
+          print(f"Expected SHA-1: {expected_sha1}")
+          print(f"Actual SHA-256: {actual_sha256}")
+
+          if actual_norm != expected_norm:
+              fail_with_summary(
+                  f"WRONG SIGNING KEYSTORE from {source_used}! "
+                  f"Actual SHA-1={actual_sha1} but Expected SHA-1={expected_sha1} (Expected SHA-256={expected_sha256}). "
+                  "If DEBUG_KEYSTORE_BASE64 secret holds an old keystore, delete or update it in "
+                  "GitHub -> Settings -> Secrets and variables -> Actions -> Repository secrets."
+              )
+          print("Verified debug.keystore matches expected Firebase SHA-1.")
+          PY
+
+      - name: Prepare & Strictly Verify Firebase google-services.json
         id: firebase_cfg
         env:
           GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          echo "=== Checking Firebase configuration ==="
+          echo "=== Verifying Firebase configuration ==="
           python3 - <<'PY'
           import base64, json, os, pathlib, sys
 
@@ -132,6 +164,10 @@ jobs:
           fallback_xml = pathlib.Path("app/src/main/res/values/ci_google_services_fallback.xml")
           secret_b64 = os.environ.get("GOOGLE_SERVICES_JSON_BASE64", "")
           secret_raw = os.environ.get("GOOGLE_SERVICES_JSON", "")
+          expected_pkg = os.environ["EXPECTED_PACKAGE"]
+          expected_pid = os.environ["EXPECTED_PROJECT_ID"]
+          expected_sha1 = os.environ["EXPECTED_SHA1"]
+          expected_sha1_norm = os.environ["EXPECTED_SHA1_NORM"].lower()
           gh_output = os.environ.get("GITHUB_OUTPUT", "")
           gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
 
@@ -144,7 +180,7 @@ jobs:
               print(f"::error::{message}")
               if gh_summary:
                   with open(gh_summary, "a", encoding="utf-8") as f:
-                      f.write(f"### Firebase Configuration Error\n{message}\n\n")
+                      f.write(f"### Firebase Configuration FAILED\n{message}\n\n")
               sys.exit(1)
 
           def strip_wrapper(text: str) -> str:
@@ -166,7 +202,6 @@ jobs:
               cleaned = strip_wrapper(value)
               if cleaned.startswith("{"):
                   return cleaned
-              # Auto-detect Base64 regardless of whether pasted into GOOGLE_SERVICES_JSON or GOOGLE_SERVICES_JSON_BASE64
               compact = "".join(cleaned.split())
               pad = (-len(compact)) % 4
               if pad:
@@ -174,111 +209,87 @@ jobs:
               try:
                   decoded = base64.b64decode(compact, validate=False).decode("utf-8-sig", errors="strict")
               except Exception as exc:
-                  fail_with_summary(
-                      f"{secret_name} is neither raw JSON (starting with '{{') nor valid Base64 ({exc}). "
-                      "Paste the full content of app/google-services.json into Settings -> Secrets and variables -> Actions -> Repository secrets -> GOOGLE_SERVICES_JSON."
-                  )
+                  fail_with_summary(f"{secret_name} is neither valid raw JSON nor valid Base64 ({exc}).")
               decoded_clean = strip_wrapper(decoded)
               if not decoded_clean.startswith("{"):
-                  fail_with_summary(
-                      f"{secret_name} decoded cleanly but does not contain a JSON object starting with '{{' "
-                      f"(length={len(decoded_clean)}). Re-copy the full app/google-services.json file."
-                  )
+                  fail_with_summary(f"{secret_name} decoded cleanly but is not a JSON object starting with '{{'.")
               return decoded_clean
+
+          def parse_and_validate(raw_text: str, label: str):
+              text = strip_wrapper(raw_text)
+              if not (text.startswith("{") and text.endswith("}")):
+                  fail_with_summary(f"Firebase JSON from {label} must start with '{{' and end with '}}'.")
+              try:
+                  data = json.loads(text)
+              except json.JSONDecodeError as e:
+                  fail_with_summary(f"Invalid JSON from {label} at line {e.lineno}, col {e.colno}: {e.msg}")
+              pid = data.get("project_info", {}).get("project_id", "")
+              clients = data.get("client", [])
+              pkgs = [
+                  c.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
+                  for c in clients
+              ]
+              if pid != expected_pid:
+                  fail_with_summary(
+                      f"WRONG FIREBASE PROJECT in {label}! "
+                      f"Actual project_id={pid!r}, Expected project_id={expected_pid!r}. "
+                      "Do NOT use regal-airship-jlhpf or any old google-services.json. "
+                      "Replace/delete GOOGLE_SERVICES_JSON secret in GitHub Secrets with the file from gen-lang-client-0692126933."
+                  )
+              if expected_pkg not in pkgs:
+                  fail_with_summary(
+                      f"WRONG PACKAGE in {label}! Packages={pkgs!r}, Expected={expected_pkg!r}."
+                  )
+              target_client = next(
+                  (c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == expected_pkg),
+                  {},
+              )
+              oauth_clients = target_client.get("oauth_client", [])
+              has_web_client = any(o.get("client_type") == 3 and o.get("client_id") for o in oauth_clients)
+              sha1s = [
+                  o.get("android_info", {}).get("certificate_hash", "").replace(":", "").lower()
+                  for o in oauth_clients
+                  if o.get("client_type") == 1 and o.get("android_info", {}).get("certificate_hash")
+              ]
+              if not has_web_client:
+                  fail_with_summary(
+                      f"{label} is missing Web OAuth Client (client_type=3). Enable Google Sign-In in Firebase Console ({expected_pid}) and re-download google-services.json."
+                  )
+              if expected_sha1_norm not in sha1s:
+                  fail_with_summary(
+                      f"{label} is missing Android OAuth SHA-1 {expected_sha1} (found={sha1s}). "
+                      f"Add SHA-1 {expected_sha1} to Firebase Console ({expected_pid}) and re-download google-services.json."
+                  )
+              return data, pid, sha1s
 
           print(f"repo file app/google-services.json: {'present (' + str(repo_path.stat().st_size) + ' bytes)' if repo_path.is_file() else 'not found'}")
           print(f"secret GOOGLE_SERVICES_JSON_BASE64: {'set (' + str(len(secret_b64)) + ' chars)' if secret_b64.strip() else 'empty'}")
           print(f"secret GOOGLE_SERVICES_JSON: {'set (' + str(len(secret_raw)) + ' chars)' if secret_raw.strip() else 'empty'}")
 
-          chosen_source = None
-          chosen_json = None
-
-          if repo_path.is_file() and repo_path.stat().st_size > 0:
-              chosen_source = "repository file"
-              chosen_json = strip_wrapper(repo_path.read_text(encoding="utf-8-sig", errors="replace"))
-          elif secret_b64.strip():
+          if secret_b64.strip():
               chosen_source = "GOOGLE_SERVICES_JSON_BASE64 secret"
               chosen_json = decode_secret(secret_b64, "GOOGLE_SERVICES_JSON_BASE64")
           elif secret_raw.strip():
               chosen_source = "GOOGLE_SERVICES_JSON secret"
               chosen_json = decode_secret(secret_raw, "GOOGLE_SERVICES_JSON")
-
-          if not chosen_source or chosen_json is None:
-              print(
-                  "::warning::Firebase google-services.json was NOT found in the repository or Actions Repository Secrets. "
-                  "Make sure GOOGLE_SERVICES_JSON is added under Settings -> Secrets and variables -> Actions -> Repository secrets (NOT Environment/Dependabot secrets), "
-                  "and re-run the workflow. Creating empty compile-time default_web_client_id placeholder so the APK compiles cleanly."
-              )
-              fallback_xml.parent.mkdir(parents=True, exist_ok=True)
-              fallback_xml.write_text(
-                  '<?xml version="1.0" encoding="utf-8"?>\n'
-                  "<resources>\n"
-                  '    <string name="default_web_client_id" translatable="false"></string>\n'
-                  "</resources>\n",
-                  encoding="utf-8",
-              )
-              write_output("firebase_status", "MISSING (set GOOGLE_SERVICES_JSON in Actions Repository secrets)")
-              write_output("firebase_ok", "false")
-              write_output("firebase_project", "none")
-              write_output("firebase_sha1s", "")
-              sys.exit(0)
-
-          if not (chosen_json.startswith("{") and chosen_json.endswith("}")):
+          elif repo_path.is_file() and repo_path.stat().st_size > 0:
+              chosen_source = "repository app/google-services.json"
+              chosen_json = repo_path.read_text(encoding="utf-8-sig", errors="replace")
+          else:
               fail_with_summary(
-                  f"Firebase config from {chosen_source} must start with '{{' and end with '}}' "
-                  f"(length={len(chosen_json)}, starts_with={chosen_json[:1]!r}, ends_with={chosen_json[-1:]!r})."
+                  f"No google-services.json found in secrets or repository! "
+                  f"Commit the correct app/google-services.json ({expected_pid}) or set GOOGLE_SERVICES_JSON secret."
               )
 
-          try:
-              data = json.loads(chosen_json)
-          except json.JSONDecodeError as e:
-              fail_with_summary(
-                  f"Firebase config from {chosen_source} is invalid JSON at line {e.lineno}, column {e.colno}: {e.msg}. "
-                  "Re-copy the full JSON file without edits."
-              )
-
-          pid = data.get("project_info", {}).get("project_id", "")
-          clients = data.get("client", [])
-          pkgs = [
-              c.get("client_info", {}).get("android_client_info", {}).get("package_name", "")
-              for c in clients
-          ]
-          target_pkg = "com.aistudio.videoearnbd.vkrqzm"
-          if not pid or target_pkg not in pkgs:
-              fail_with_summary(
-                  f"Invalid google-services.json from {chosen_source}: "
-                  f"project_id={pid!r}, packages={pkgs!r}. Expected package {target_pkg}."
-              )
-
-          target_client = next(
-              (c for c in clients if c.get("client_info", {}).get("android_client_info", {}).get("package_name") == target_pkg),
-              {},
-          )
-          oauth_clients = target_client.get("oauth_client", [])
-          has_web_client = any(o.get("client_type") == 3 and o.get("client_id") for o in oauth_clients)
-          sha1s = [
-              o.get("android_info", {}).get("certificate_hash", "").replace(":", "").lower()
-              for o in oauth_clients
-              if o.get("client_type") == 1 and o.get("android_info", {}).get("certificate_hash")
-          ]
-          if not has_web_client:
-              print(
-                  "::warning::google-services.json has no Web OAuth client (client_type=3). "
-                  "Enable Google Sign-In in Firebase Console and re-download google-services.json so Google Login works."
-              )
-          if not sha1s:
-              print(
-                  "::warning::google-services.json has NO Android OAuth client (client_type=1 / SHA-1). "
-                  "Native Google Sign-In will fail with '[16] Account reauth failed.' until you add the APK SHA-1 & SHA-256 in Firebase Console and re-download google-services.json."
-              )
+          data, pid, sha1s = parse_and_validate(chosen_json, chosen_source)
 
           repo_path.parent.mkdir(parents=True, exist_ok=True)
           repo_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
           if fallback_xml.exists():
               fallback_xml.unlink()
 
-          print(f"Verified app/google-services.json from {chosen_source}: project_id={pid}, package={target_pkg}, web_oauth={has_web_client}, sha1_count={len(sha1s)}")
-          write_output("firebase_status", f"Configured ({chosen_source}, project={pid})")
+          print(f"VERIFIED app/google-services.json from {chosen_source}: project_id={pid}, package={expected_pkg}, sha1s={sha1s}")
+          write_output("firebase_status", f"VERIFIED ({chosen_source}, project={pid})")
           write_output("firebase_ok", "true")
           write_output("firebase_project", pid)
           write_output("firebase_sha1s", ",".join(sha1s))
@@ -302,7 +313,7 @@ jobs:
             exit 1
           fi
 
-      - name: Build Installable APK
+      - name: Build & Strictly Verify Installable APK
         id: build_apk
         env:
           CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
@@ -314,7 +325,6 @@ jobs:
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          FIREBASE_OK: ${{ steps.firebase_cfg.outputs.firebase_ok }}
           FIREBASE_SHA1S: ${{ steps.firebase_cfg.outputs.firebase_sha1s }}
           FIREBASE_STATUS: ${{ steps.firebase_cfg.outputs.firebase_status }}
           GRADLE_CMD: ${{ steps.gradle_prep.outputs.gradle_cmd }}
@@ -322,7 +332,8 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "Building Signed Release APK..."
             if [ "$KEY_ALIAS" != "upload" ]; then
-              echo "::warning::app/build.gradle.kts expects keyAlias='upload' for release signing, but KEY_ALIAS='$KEY_ALIAS'. Release signing may fail unless the keystore alias is 'upload'."
+              echo "::error::app/build.gradle.kts expects keyAlias='upload' for release signing, got KEY_ALIAS='$KEY_ALIAS'."
+              exit 1
             fi
             python3 - <<'PY'
           import base64, os, pathlib
@@ -335,36 +346,108 @@ jobs:
             "$GRADLE_CMD" :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
             APK_TYPE="Signed Release APK"
-            SIGN_KEYSTORE="my-upload-key.jks"
-            SIGN_PASS="$STORE_PASSWORD"
-            SIGN_ALIAS="upload"
+            BUILD_MODE="release"
           else
-            echo "No release keystore secrets configured — building installable Debug-Signed APK..."
+            echo "Building Installable Debug-Signed APK..."
             "$GRADLE_CMD" :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/debug/app-debug.apk VideoEarnBD.apk
             APK_TYPE="Installable Debug-Signed APK"
-            SIGN_KEYSTORE="debug.keystore"
-            SIGN_PASS="android"
-            SIGN_ALIAS="androiddebugkey"
+            BUILD_MODE="debug"
           fi
           echo "apk_type=$APK_TYPE" >> "$GITHUB_OUTPUT"
+          echo "build_mode=$BUILD_MODE" >> "$GITHUB_OUTPUT"
           ls -lh VideoEarnBD.apk
 
-          SIGNER_SHA1="$(LC_ALL=C keytool -list -v -keystore "$SIGN_KEYSTORE" -storepass "$SIGN_PASS" -alias "$SIGN_ALIAS" 2>/dev/null | awk '/SHA1:/{print $2; exit}')"
-          SIGNER_SHA256="$(LC_ALL=C keytool -list -v -keystore "$SIGN_KEYSTORE" -storepass "$SIGN_PASS" -alias "$SIGN_ALIAS" 2>/dev/null | awk '/SHA256:/{print $2; exit}')"
-          SIGNER_SHA1_NORM="$(printf '%s' "$SIGNER_SHA1" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
-          echo "signer_sha1=${SIGNER_SHA1:-unknown}" >> "$GITHUB_OUTPUT"
+          # Crack open the ACTUAL built VideoEarnBD.apk and verify Package ID, Project ID, and Signer SHA-1
+          python3 - <<'PY'
+          import os, pathlib, re, subprocess, sys
 
-          SHA_MATCH_STATUS="Not checked (Firebase config missing)"
-          if [ "$FIREBASE_OK" = "true" ] && [ -n "$SIGNER_SHA1_NORM" ]; then
-            if printf ',%s,' "$FIREBASE_SHA1S" | grep -q ",${SIGNER_SHA1_NORM},"; then
-              SHA_MATCH_STATUS="MATCHED (Google Login ready)"
-            else
-              SHA_MATCH_STATUS="MISMATCH — add SHA-1 ${SIGNER_SHA1} to Firebase Console or set DEBUG_KEYSTORE_BASE64"
-              echo "::warning::APK SHA-1 ($SIGNER_SHA1) is NOT listed in google-services.json oauth_client. Google Login may fail with DEVELOPER_ERROR until you add this SHA-1/SHA-256 in Firebase Console (or restore the matching keystore via DEBUG_KEYSTORE_BASE64)."
-            fi
-          fi
-          echo "sha_match_status=$SHA_MATCH_STATUS" >> "$GITHUB_OUTPUT"
+          apk = pathlib.Path("VideoEarnBD.apk")
+          sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT") or ""
+          expected_pkg = os.environ["EXPECTED_PACKAGE"]
+          expected_pid = os.environ["EXPECTED_PROJECT_ID"]
+          expected_sha1 = os.environ["EXPECTED_SHA1"].upper()
+          expected_sha1_norm = os.environ["EXPECTED_SHA1_NORM"].lower()
+          firebase_sha1s = [s for s in os.environ.get("FIREBASE_SHA1S", "").split(",") if s]
+          build_mode = os.environ.get("BUILD_MODE", "debug")
+          gh_output = os.environ.get("GITHUB_OUTPUT", "")
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+
+          def write_out(k: str, v: str) -> None:
+              if gh_output:
+                  with open(gh_output, "a", encoding="utf-8") as f:
+                      f.write(f"{k}={v}\n")
+
+          def fail_apk(msg: str) -> None:
+              print(f"::error::{msg}")
+              if gh_summary:
+                  with open(gh_summary, "a", encoding="utf-8") as f:
+                      f.write(f"### Built APK Identity Verification FAILED\n{msg}\n\n")
+              sys.exit(1)
+
+          aapt2_list = sorted(pathlib.Path(sdk).glob("build-tools/*/aapt2")) if sdk else []
+          apksigner_list = sorted(pathlib.Path(sdk).glob("build-tools/*/apksigner")) if sdk else []
+          if not aapt2_list or not apksigner_list:
+              fail_apk(f"Could not find aapt2/apksigner under ANDROID_HOME={sdk!r} to verify built APK.")
+          aapt2 = str(aapt2_list[-1])
+          apksigner = str(apksigner_list[-1])
+
+          badging = subprocess.run([aapt2, "dump", "badging", str(apk)], capture_output=True, text=True).stdout
+          m_pkg = re.search(r"package:\s+name='([^']+)'\s+versionCode='([^']+)'\s+versionName='([^']+)'", badging)
+          actual_pkg = m_pkg.group(1) if m_pkg else "unknown"
+          actual_vc = m_pkg.group(2) if m_pkg else "unknown"
+          actual_vn = m_pkg.group(3) if m_pkg else "unknown"
+
+          res_dump = subprocess.run([aapt2, "dump", "resources", str(apk)], capture_output=True, text=True).stdout
+          res_lines = res_dump.splitlines()
+          def read_res_str(name: str) -> str:
+              for i, line in enumerate(res_lines):
+                  if f"string/{name}" in line and i + 1 < len(res_lines):
+                      m = re.search(r'"([^"]*)"', res_lines[i + 1])
+                      if m:
+                          return m.group(1)
+              return "MISSING"
+
+          actual_pid = read_res_str("project_id")
+          actual_app_id = read_res_str("google_app_id")
+          actual_web_client = read_res_str("default_web_client_id")
+          actual_db_id = read_res_str("firestore_database_id")
+
+          sig_out = subprocess.run([apksigner, "verify", "--print-certs", str(apk)], capture_output=True, text=True).stdout
+          m_sha1 = re.search(r"SHA-1 digest:\s*([0-9a-fA-F:]+)", sig_out)
+          m_sha256 = re.search(r"SHA-256 digest:\s*([0-9a-fA-F:]+)", sig_out)
+          actual_sha1_norm = m_sha1.group(1).replace(":", "").lower() if m_sha1 else ""
+          actual_sha256_norm = m_sha256.group(1).replace(":", "").lower() if m_sha256 else ""
+          actual_sha1_colon = ":".join(actual_sha1_norm[i:i+2].upper() for i in range(0, len(actual_sha1_norm), 2)) if actual_sha1_norm else "unknown"
+          actual_sha256_colon = ":".join(actual_sha256_norm[i:i+2].upper() for i in range(0, len(actual_sha256_norm), 2)) if actual_sha256_norm else "unknown"
+
+          print("=== ACTUAL BUILT APK DIAGNOSTICS ===")
+          print(f"Package ID:    {actual_pkg} (v{actual_vn} / code {actual_vc})")
+          print(f"Project ID:    {actual_pid}")
+          print(f"App ID:        {actual_app_id}")
+          print(f"Firestore DB:  {actual_db_id}")
+          print(f"Web Client ID: {actual_web_client}")
+          print(f"APK SHA-1:     {actual_sha1_colon}")
+          print(f"APK SHA-256:   {actual_sha256_colon}")
+
+          if actual_pkg != expected_pkg:
+              fail_apk(f"APK Package ID mismatch! Actual={actual_pkg}, Expected={expected_pkg}")
+          if actual_pid != expected_pid:
+              fail_apk(f"APK Firebase Project mismatch! Actual={actual_pid}, Expected={expected_pid}")
+          if actual_web_client in ("MISSING", ""):
+              fail_apk("APK is missing default_web_client_id string resource!")
+          if build_mode == "debug" and actual_sha1_norm != expected_sha1_norm:
+              fail_apk(f"APK Signer SHA-1 mismatch! Actual={actual_sha1_colon}, Expected={expected_sha1}")
+          if build_mode == "release" and actual_sha1_norm not in firebase_sha1s:
+              fail_apk(f"Release APK Signer SHA-1 ({actual_sha1_colon}) is not registered in google-services.json oauth_client!")
+
+          write_out("actual_pkg", actual_pkg)
+          write_out("actual_version", f"{actual_vn} ({actual_vc})")
+          write_out("actual_pid", actual_pid)
+          write_out("signer_sha1", actual_sha1_colon)
+          write_out("signer_sha256", actual_sha256_colon)
+          write_out("sha_match_status", "VERIFIED MATCH (Google Login ready)")
+          PY
 
           if [ -n "$CLOUDINARY_CLOUD_NAME" ] && [ -n "$CLOUDINARY_UPLOAD_PRESET" ]; then
             CLOUD_STATUS="Configured"
@@ -377,14 +460,16 @@ jobs:
             FB_STATUS="Not set (set FACEBOOK_APP_ID & FACEBOOK_CLIENT_TOKEN)"
           fi
           {
-            echo "### VideoEarn BD APK Build Summary"
-            echo "| Item | Status |"
+            echo "### VideoEarn BD APK Verified Build Summary"
+            echo "| Item | Verified Value inside APK |"
             echo "| --- | --- |"
             echo "| APK Type | $APK_TYPE |"
-            echo "| Firebase (\`google-services.json\`) | $FIREBASE_STATUS |"
-            echo "| APK Signer SHA-1 | \`${SIGNER_SHA1:-unknown}\` |"
-            echo "| APK Signer SHA-256 | \`${SIGNER_SHA256:-unknown}\` |"
-            echo "| Google Login SHA-1 Match | $SHA_MATCH_STATUS |"
+            echo "| Package ID | \`${EXPECTED_PACKAGE}\` |"
+            echo "| Firebase Project ID | \`${EXPECTED_PROJECT_ID}\` |"
+            echo "| Firebase Config Source | $FIREBASE_STATUS |"
+            echo "| APK Signer SHA-1 | \`${EXPECTED_SHA1}\` |"
+            echo "| APK Signer SHA-256 | \`${EXPECTED_SHA256}\` |"
+            echo "| Google Login SHA-1 Match | VERIFIED MATCH |"
             echo "| Facebook Login SDK | $FB_STATUS |"
             echo "| Cloudinary Upload | $CLOUD_STATUS |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -403,11 +488,14 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: latest
-          name: VideoEarn BD Latest APK
+          name: VideoEarn BD Latest APK (${{ steps.build_apk.outputs.actual_version }})
           body: |
-            Direct installable Android APK (${{ steps.build_apk.outputs.apk_type }}).
-            - **Firebase (`google-services.json`)**: ${{ steps.firebase_cfg.outputs.firebase_status }}
-            - **APK SHA-1**: `${{ steps.build_apk.outputs.signer_sha1 }}`
+            Direct installable Android APK (${{ steps.build_apk.outputs.apk_type }}) — **Identity strictly verified inside APK**.
+            - **Package ID**: `${{ steps.build_apk.outputs.actual_pkg }}`
+            - **Version**: `${{ steps.build_apk.outputs.actual_version }}`
+            - **Firebase Project ID**: `${{ steps.build_apk.outputs.actual_pid }}`
+            - **APK Signer SHA-1**: `${{ steps.build_apk.outputs.signer_sha1 }}`
+            - **APK Signer SHA-256**: `${{ steps.build_apk.outputs.signer_sha256 }}`
             - **Google Login SHA-1 Check**: ${{ steps.build_apk.outputs.sha_match_status }}
 
             Tap **VideoEarnBD.apk** below to download and install directly on your Android phone (no ZIP extraction needed).

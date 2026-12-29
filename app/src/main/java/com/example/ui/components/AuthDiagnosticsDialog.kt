@@ -143,8 +143,12 @@ fun AuthDiagnosticsDialog(
                     )
                     DiagnosticRow(
                         label = "Firebase Project ID",
-                        value = snapshot.projectId,
-                        ok = snapshot.firebaseInitialized && snapshot.projectId != "missing"
+                        value = if (snapshot.projectId == "gen-lang-client-0692126933") {
+                            snapshot.projectId
+                        } else {
+                            "${snapshot.projectId} (Expected: gen-lang-client-0692126933)"
+                        },
+                        ok = snapshot.firebaseInitialized && snapshot.projectId == "gen-lang-client-0692126933"
                     )
                     DiagnosticRow(
                         label = "Web Client ID",
@@ -168,8 +172,12 @@ fun AuthDiagnosticsDialog(
                     )
                     DiagnosticRow(
                         label = "APK Signer SHA-1",
-                        value = snapshot.apkSha1,
-                        ok = snapshot.apkSha1 != "unavailable",
+                        value = if (snapshot.apkSha1.equals("9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02", ignoreCase = true)) {
+                            snapshot.apkSha1
+                        } else {
+                            "${snapshot.apkSha1}\nExpected: 9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02"
+                        },
+                        ok = snapshot.apkSha1.equals("9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02", ignoreCase = true),
                         monospace = true
                     )
                     DiagnosticRow(
