@@ -63,10 +63,15 @@ jobs:
         id: signing_mode
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
+          echo "=== Checking available signing secrets (names only, no values printed) ==="
+          [ -n "$KEYSTORE_BASE64" ] && echo "- KEYSTORE_BASE64: set" || echo "- KEYSTORE_BASE64: missing"
+          [ -n "$STORE_PASSWORD" ]  && echo "- STORE_PASSWORD / KEYSTORE_PASSWORD: set" || echo "- STORE_PASSWORD / KEYSTORE_PASSWORD: missing"
+          [ -n "$KEY_PASSWORD" ]    && echo "- KEY_PASSWORD: set" || echo "- KEY_PASSWORD: missing"
+          [ -n "$KEY_ALIAS" ]       && echo "- KEY_ALIAS: set" || echo "- KEY_ALIAS: missing"
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "mode=release" >> "$GITHUB_OUTPUT"
             echo "Detected signing mode: RELEASE (all 4 release keystore secrets present)"
@@ -427,7 +432,7 @@ jobs:
           FACEBOOK_CLIENT_TOKEN: ${{ secrets.FACEBOOK_CLIENT_TOKEN }}
           REWARD_BACKEND_BASE_URL: ${{ secrets.REWARD_BACKEND_BASE_URL }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           FIREBASE_SHA1S: ${{ steps.firebase_cfg.outputs.firebase_sha1s }}
@@ -437,7 +442,7 @@ jobs:
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "Building Signed Release APK..."
             if [ "$KEY_ALIAS" != "upload" ]; then
-              echo "::error::app/build.gradle.kts expects keyAlias='upload' for release signing, got KEY_ALIAS='$KEY_ALIAS'."
+              echo "::error::[WRONG_KEY_ALIAS] app/build.gradle.kts expects keyAlias='upload' for release signing. Update GitHub Secret KEY_ALIAS to 'upload' or ensure your release keystore contains alias 'upload'."
               exit 1
             fi
             python3 - <<'PY'
@@ -450,18 +455,20 @@ jobs:
               raw = "\n".join(lines).strip()
           if len(raw) >= 2 and ((raw[0] == '"' and raw[-1] == '"') or (raw[0] == "'" and raw[-1] == "'")):
               raw = raw[1:-1].strip()
+          if raw.lower().startswith("base64:"):
+              raw = raw[7:].strip()
           compact = "".join(raw.split())
           if ("-" in compact or "_" in compact) and ("+" not in compact and "/" not in compact):
               compact = compact.replace("-", "+").replace("_", "/")
           core = compact.rstrip("=")
           if not core or len(core) % 4 == 1:
-              print("::error::KEYSTORE_BASE64 is empty or truncated.")
+              print("::error::[INVALID_RELEASE_BASE64] KEYSTORE_BASE64 is empty or truncated.")
               sys.exit(1)
           padded = core + ("=" * ((-len(core)) % 4))
           try:
               data = base64.b64decode(padded, validate=True)
           except Exception as exc:
-              print(f"::error::KEYSTORE_BASE64 is invalid Base64 ({exc}).")
+              print(f"::error::[INVALID_RELEASE_BASE64] KEYSTORE_BASE64 is invalid Base64 ({exc}).")
               sys.exit(1)
           jks_path = pathlib.Path("my-upload-key.jks")
           jks_path.write_bytes(data)
@@ -475,12 +482,31 @@ jobs:
           )
           if res.returncode != 0:
               err_line = next((ln.strip() for ln in (res.stderr or res.stdout).splitlines() if ln.strip()), "unknown keytool error")
-              print(f"::error::Release keystore verification failed (exit {res.returncode}): {err_line[:180]}")
+              print(f"::error::[RELEASE_KEYTOOL_FAILED] Release keystore verification failed (exit {res.returncode}): {err_line[:180]}")
               sys.exit(1)
           if "Entry type: PrivateKeyEntry" not in res.stdout:
-              print("::error::Release keystore alias 'upload' is not a PrivateKeyEntry.")
+              print("::error::[RELEASE_NOT_PRIVATE_KEY] Release keystore alias 'upload' is not a PrivateKeyEntry.")
               sys.exit(1)
-          print("VERIFIED: Release keystore restored and validated with keytool (PrivateKeyEntry).")
+          m_sha1 = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", res.stdout)
+          m_sha256 = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", res.stdout)
+          rel_sha1 = m_sha1.group(1).upper() if m_sha1 else ""
+          rel_sha256 = m_sha256.group(1).upper() if m_sha256 else ""
+          print(f"Release Keystore bytes:  {len(data)} bytes (cleaned Base64: {len(compact)} chars)")
+          print(f"Release Keystore SHA-1:  {rel_sha1 or 'unknown'}")
+          print(f"Release Keystore SHA-256: {rel_sha256 or 'unknown'}")
+          fb_sha1s = [s.replace(":", "").lower() for s in os.environ.get("FIREBASE_SHA1S", "").split(",") if s.strip()]
+          rel_sha1_norm = rel_sha1.replace(":", "").lower()
+          if not rel_sha1_norm:
+              print("::error::[RELEASE_SHA1_MISSING] Could not read SHA-1 fingerprint from release keystore.")
+              sys.exit(1)
+          if rel_sha1_norm not in fb_sha1s:
+              print(
+                  f"::error::[RELEASE_SHA1_NOT_IN_FIREBASE] Release Keystore SHA-1 ({rel_sha1}) is NOT registered in "
+                  f"google-services.json oauth_client (found={fb_sha1s}). Add SHA-1 {rel_sha1} to Firebase Console "
+                  f"({os.environ['EXPECTED_PROJECT_ID']}) and update GOOGLE_SERVICES_JSON secret before building Release APK."
+              )
+              sys.exit(1)
+          print("VERIFIED: Release keystore restored (0o600), PrivateKeyEntry matched, and SHA-1 registered in google-services.json.")
           PY
             "$GRADLE_CMD" :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
