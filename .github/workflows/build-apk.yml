@@ -278,11 +278,13 @@ jobs:
               if cleaned.startswith("{"):
                   return cleaned
               compact = "".join(cleaned.split())
+              if not compact:
+                  fail_with_summary(f"{secret_name} is empty after trimming whitespace.")
               pad = (-len(compact)) % 4
               if pad:
                   compact += "=" * pad
               try:
-                  decoded = base64.b64decode(compact, validate=False).decode("utf-8-sig", errors="strict")
+                  decoded = base64.b64decode(compact, validate=True).decode("utf-8-sig", errors="strict")
               except Exception as exc:
                   fail_with_summary(f"{secret_name} is neither valid raw JSON nor valid Base64 ({exc}).")
               decoded_clean = strip_wrapper(decoded)
@@ -434,13 +436,13 @@ jobs:
             "$GRADLE_CMD" :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
             APK_TYPE="Signed Release APK"
-            BUILD_MODE="release"
+            export BUILD_MODE="release"
           else
             echo "Building Installable Debug-Signed APK..."
             "$GRADLE_CMD" :app:assembleDebug --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/debug/app-debug.apk VideoEarnBD.apk
             APK_TYPE="Installable Debug-Signed APK"
-            BUILD_MODE="debug"
+            export BUILD_MODE="debug"
           fi
           echo "apk_type=$APK_TYPE" >> "$GITHUB_OUTPUT"
           echo "build_mode=$BUILD_MODE" >> "$GITHUB_OUTPUT"
