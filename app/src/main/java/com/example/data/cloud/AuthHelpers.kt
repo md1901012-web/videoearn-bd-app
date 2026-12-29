@@ -163,6 +163,14 @@ object AuthValidation {
                 msg.contains("no credential", ignoreCase = true) ||
                 msg.contains("no account", ignoreCase = true) ->
                 "এই ডিভাইসে কোনো Google অ্যাকাউন্ট পাওয়া যায়নি। নিচের 'Browser দিয়ে Google লগইন' বাটনটি চেষ্টা করুন অথবা ফোনে Gmail যোগ করুন।"
+            code == "ERROR_APP_NOT_AUTHORIZED" ||
+                msg.contains("17028", ignoreCase = false) ||
+                msg.contains("17499", ignoreCase = false) ||
+                msg.contains("APP_NOT_AUTHORIZED", ignoreCase = true) ->
+                "এই APK-এর SHA-1/SHA-256 বা Package Name Firebase Console-এ নিবন্ধিত নেই। gen-lang-client-0692126933 প্রজেক্টে SHA-1 ও SHA-256 যোগ করে আবার চেষ্টা করুন।"
+            msg.contains("[16]", ignoreCase = false) ||
+                msg.contains("Account reauth failed", ignoreCase = true) ->
+                "Google Play Services যাচাই ব্যর্থ ([16] Account reauth failed)। APK-এর SHA-1 Firebase Console-এর OAuth Client-এ যুক্ত নেই অথবা সঠিক google-services.json ব্যবহৃত হয়নি। আপাতত নিচের 'Browser দিয়ে Google লগইন করুন' বাটনটি ব্যবহার করুন।"
             msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
                 msg.contains("10:", ignoreCase = false) ||
                 msg.contains("28444", ignoreCase = false) ||
@@ -307,15 +315,19 @@ fun signInWithGoogleCredentialManager(
         } catch (e: GetCredentialCancellationException) {
             val raw = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }
             Log.w("Auth", "Google Sign-In flow cancelled (type=${e.type}): $raw", e)
+            val isReauthError = raw.contains("[16]", ignoreCase = false) ||
+                raw.contains("Account reauth failed", ignoreCase = true)
             val isConfigError = raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
                 raw.contains("28444", ignoreCase = false) ||
                 raw.contains("10:", ignoreCase = false) ||
                 raw.contains("reauth", ignoreCase = true) ||
                 raw.contains("SHA", ignoreCase = true)
-            val hint = if (isConfigError) {
-                "Google Play Services কনফিগারেশন ত্রুটি ($raw)। নিচের 'Browser দিয়ে Google লগইন' বাটনটি ব্যবহার করুন।"
-            } else {
-                null
+            val hint = when {
+                isReauthError ->
+                    "Google Play Services যাচাই ব্যর্থ ([16] Account reauth failed)। সঠিক Firebase google-services.json ও SHA-1/SHA-256 মিলিয়ে নিন, অথবা নিচের 'Browser দিয়ে Google লগইন করুন' বাটনটি ব্যবহার করুন।"
+                isConfigError ->
+                    "Google Play Services কনফিগারেশন ত্রুটি ($raw)। নিচের 'Browser দিয়ে Google লগইন' বাটনটি ব্যবহার করুন।"
+                else -> null
             }
             onAuthCancelled(hint)
         } catch (e: NoCredentialException) {

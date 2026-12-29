@@ -266,6 +266,11 @@ jobs:
                   "::warning::google-services.json has no Web OAuth client (client_type=3). "
                   "Enable Google Sign-In in Firebase Console and re-download google-services.json so Google Login works."
               )
+          if not sha1s:
+              print(
+                  "::warning::google-services.json has NO Android OAuth client (client_type=1 / SHA-1). "
+                  "Native Google Sign-In will fail with '[16] Account reauth failed.' until you add the APK SHA-1 & SHA-256 in Firebase Console and re-download google-services.json."
+              )
 
           repo_path.parent.mkdir(parents=True, exist_ok=True)
           repo_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
