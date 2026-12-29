@@ -64,7 +64,7 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           python3 - <<'PY'
-          import base64, os, pathlib, re, subprocess, sys
+          import base64, os, pathlib, re, subprocess, sys, tempfile
 
           ks_path = pathlib.Path("debug.keystore")
           b64_file = pathlib.Path("debug.keystore.base64")
@@ -73,81 +73,156 @@ jobs:
           expected_norm = os.environ["EXPECTED_SHA1_NORM"].lower()
           expected_sha256 = os.environ["EXPECTED_SHA256"].upper()
           gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          gh_output = os.environ.get("GITHUB_OUTPUT", "")
 
-          def fail_with_summary(msg: str) -> None:
+          def fail_with_summary(msg: str, details_lines=None) -> None:
               print(f"::error::{msg}")
               if gh_summary:
                   with open(gh_summary, "a", encoding="utf-8") as f:
                       f.write(f"### Keystore Verification FAILED\n{msg}\n\n")
+                      if details_lines:
+                          for line in details_lines:
+                              f.write(f"- {line}\n")
+                          f.write("\n")
               sys.exit(1)
 
-          def inspect_ks(path: pathlib.Path):
-              if not path.is_file() or path.stat().st_size == 0:
-                  return None
-              env = os.environ.copy()
-              env["LC_ALL"] = "C"
-              res = subprocess.run(
-                  ["keytool", "-list", "-v", "-keystore", str(path), "-storepass", "android", "-alias", "androiddebugkey"],
-                  capture_output=True, text=True, env=env
-              )
-              if res.returncode != 0:
-                  return None
-              m1 = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", res.stdout)
-              m2 = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", res.stdout)
-              return (
-                  m1.group(1).upper() if m1 else "",
-                  m2.group(1).upper() if m2 else "",
-              )
+          def strip_b64_wrapper(raw_text: str) -> str:
+              cleaned = raw_text.replace("\ufeff", "").strip()
+              if cleaned.startswith("```"):
+                  lines = cleaned.splitlines()
+                  if lines and lines[0].lstrip().startswith("```"):
+                      lines = lines[1:]
+                  if lines and lines[-1].strip() == "```":
+                      lines = lines[:-1]
+                  cleaned = "\n".join(lines).strip()
+              if len(cleaned) >= 2 and (
+                  (cleaned[0] == '"' and cleaned[-1] == '"')
+                  or (cleaned[0] == "'" and cleaned[-1] == "'")
+              ):
+                  cleaned = cleaned[1:-1].strip()
+              return "".join(cleaned.split())
 
-          def decode_b64_to(raw_b64: str, target: pathlib.Path, source_label: str) -> None:
-              compact = "".join(raw_b64.replace("\ufeff", "").split())
+          def decode_strict_b64(raw_text: str):
+              compact = strip_b64_wrapper(raw_text)
+              if not compact:
+                  return None, "empty after trimming whitespace/quotes"
               pad = (-len(compact)) % 4
               if pad:
                   compact += "=" * pad
               try:
-                  target.write_bytes(base64.b64decode(compact, validate=False))
+                  data = base64.b64decode(compact, validate=True)
               except Exception as exc:
-                  fail_with_summary(
-                      f"{source_label} could not be decoded as valid Base64 ({exc}). "
-                      f"Update or delete DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets so the repo debug.keystore.base64 ({expected_sha1}) is used."
-                  )
+                  return None, f"invalid Base64 characters or padding ({exc})"
+              if not data:
+                  return None, "decoded to 0 bytes"
+              return data, None
 
-          source_used = None
-          if ks_path.is_file() and ks_path.stat().st_size > 0:
-              source_used = "existing debug.keystore"
-          elif secret_b64.strip():
-              source_used = "DEBUG_KEYSTORE_BASE64 secret"
-              decode_b64_to(secret_b64, ks_path, source_used)
-          elif b64_file.is_file() and b64_file.stat().st_size > 0:
-              source_used = "repository debug.keystore.base64"
-              decode_b64_to(b64_file.read_text(encoding="utf-8", errors="replace"), ks_path, source_used)
-          else:
+          def inspect_ks(path: pathlib.Path):
+              if not path.is_file() or path.stat().st_size == 0:
+                  return None, "file missing or empty"
+              env = os.environ.copy()
+              env["LC_ALL"] = "C"
+              res = subprocess.run(
+                  [
+                      "keytool", "-list", "-v",
+                      "-keystore", str(path),
+                      "-storepass", "android",
+                      "-alias", "androiddebugkey",
+                  ],
+                  capture_output=True, text=True, env=env,
+              )
+              if res.returncode != 0:
+                  err_raw = (res.stderr or res.stdout or "").strip()
+                  first_line = next((ln.strip() for ln in err_raw.splitlines() if ln.strip()), "unknown keytool error")
+                  return None, f"keytool failed (exit {res.returncode}): {first_line[:180]}"
+              m_type = re.search(r"Entry type:\s*(\S+)", res.stdout)
+              m1 = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", res.stdout)
+              m2 = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", res.stdout)
+              entry_type = m_type.group(1) if m_type else "unknown"
+              sha1 = m1.group(1).upper() if m1 else ""
+              sha256 = m2.group(1).upper() if m2 else ""
+              if entry_type != "PrivateKeyEntry":
+                  return None, f"alias 'androiddebugkey' has Entry type '{entry_type}' (expected PrivateKeyEntry)"
+              if not sha1:
+                  return None, "could not read SHA1 fingerprint from keytool output"
+              return {"sha1": sha1, "sha256": sha256, "entry_type": entry_type}, None
+
+          def check_b64_source(raw_text: str):
+              data, dec_err = decode_strict_b64(raw_text)
+              if dec_err:
+                  return None, None, dec_err
+              with tempfile.NamedTemporaryFile(suffix=".jks") as tf:
+                  tf.write(data)
+                  tf.flush()
+                  info, ks_err = inspect_ks(pathlib.Path(tf.name))
+                  if ks_err:
+                      return data, None, ks_err
+                  return data, info, None
+
+          # Strictly require DEBUG_KEYSTORE_BASE64 secret — NEVER fall back to repository files or random keystores.
+          print("=== Keystore Security Check (no secret values printed) ===")
+          secret_status = f"set ({len(secret_b64)} chars)" if secret_b64.strip() else "MISSING / EMPTY"
+          print(f"- DEBUG_KEYSTORE_BASE64 secret: {secret_status}")
+
+          # Fail if someone accidentally committed a debug keystore file into the repository.
+          if b64_file.is_file():
+              print("::warning::debug.keystore.base64 was found in the checkout. Remove it from Git history/repo and keep it in .gitignore; workflow will NOT read it.")
+
+          diag_summary = [
+              f"`DEBUG_KEYSTORE_BASE64` secret: {secret_status}",
+              f"Expected alias: `androiddebugkey` (Entry type: `PrivateKeyEntry`)",
+              f"Expected SHA-1: `{expected_sha1}`",
+              f"Expected SHA-256: `{expected_sha256}`",
+          ]
+
+          if not secret_b64.strip():
               fail_with_summary(
-                  f"No debug.keystore found and neither DEBUG_KEYSTORE_BASE64 secret nor repository debug.keystore.base64 is available. "
-                  f"Refusing to auto-generate a random keystore because Firebase requires SHA-1 {expected_sha1}."
+                  "DEBUG_KEYSTORE_BASE64 GitHub Secret is missing or empty. "
+                  "Add the Base64-encoded debug.keystore (matching SHA-1 "
+                  f"{expected_sha1}) under GitHub -> Settings -> Secrets and variables -> Actions -> Repository secrets -> DEBUG_KEYSTORE_BASE64. "
+                  "Refusing to read any committed keystore file or auto-generate a random keystore.",
+                  diag_summary,
               )
 
-          fps = inspect_ks(ks_path)
-          if fps is None:
+          data, info, err = check_b64_source(secret_b64)
+          if err:
               fail_with_summary(
-                  f"Keystore from {source_used} is invalid or does not contain alias 'androiddebugkey' with password 'android'. "
-                  f"Fix or delete DEBUG_KEYSTORE_BASE64 in GitHub Secrets so the matching keystore ({expected_sha1}) is restored."
+                  f"DEBUG_KEYSTORE_BASE64 secret is invalid or corrupt: {err}. "
+                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the exact Base64 of the valid debug.keystore "
+                  f"(alias 'androiddebugkey', SHA-1 {expected_sha1}). Refusing to auto-generate a random keystore.",
+                  diag_summary,
               )
-          actual_sha1, actual_sha256 = fps
+
+          actual_sha1 = info["sha1"]
+          actual_sha256 = info["sha256"]
           actual_norm = actual_sha1.replace(":", "").lower()
-          print(f"Keystore source: {source_used}")
+          print(f"Entry type:     {info['entry_type']}")
           print(f"Actual SHA-1:   {actual_sha1}")
           print(f"Expected SHA-1: {expected_sha1}")
           print(f"Actual SHA-256: {actual_sha256}")
 
           if actual_norm != expected_norm:
               fail_with_summary(
-                  f"WRONG SIGNING KEYSTORE from {source_used}! "
-                  f"Actual SHA-1={actual_sha1} but Expected SHA-1={expected_sha1} (Expected SHA-256={expected_sha256}). "
-                  "If DEBUG_KEYSTORE_BASE64 secret holds an old keystore, delete or update it in "
-                  "GitHub -> Settings -> Secrets and variables -> Actions -> Repository secrets."
+                  f"WRONG SIGNING KEYSTORE in DEBUG_KEYSTORE_BASE64 secret! "
+                  f"Actual SHA-1={actual_sha1}, Expected SHA-1={expected_sha1}. "
+                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the matching keystore. "
+                  "Refusing to auto-generate a random keystore.",
+                  diag_summary,
               )
-          print("Verified debug.keystore matches expected Firebase SHA-1.")
+          if expected_sha256 and actual_sha256 and actual_sha256 != expected_sha256:
+              fail_with_summary(
+                  f"SHA-256 mismatch in DEBUG_KEYSTORE_BASE64 secret! "
+                  f"Actual SHA-256={actual_sha256}, Expected SHA-256={expected_sha256}. "
+                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the matching keystore.",
+                  diag_summary,
+              )
+
+          # Only write debug.keystore AFTER all cryptographic checks pass.
+          ks_path.write_bytes(data)
+          if gh_output:
+              with open(gh_output, "a", encoding="utf-8") as f:
+                  f.write("keystore_source=DEBUG_KEYSTORE_BASE64 secret (verified)\n")
+          print("VERIFIED: Restored debug.keystore strictly from DEBUG_KEYSTORE_BASE64 secret (SHA-1, SHA-256, alias androiddebugkey, PrivateKeyEntry matched).")
           PY
 
       - name: Prepare & Strictly Verify Firebase google-services.json
@@ -234,7 +309,7 @@ jobs:
                       f"WRONG FIREBASE PROJECT in {label}! "
                       f"Actual project_id={pid!r}, Expected project_id={expected_pid!r}. "
                       "Do NOT use regal-airship-jlhpf or any old google-services.json. "
-                      "Replace/delete GOOGLE_SERVICES_JSON secret in GitHub Secrets with the file from gen-lang-client-0692126933."
+                      "UPDATE the GOOGLE_SERVICES_JSON secret in GitHub Secrets with the valid google-services.json downloaded from gen-lang-client-0692126933."
                   )
               if expected_pkg not in pkgs:
                   fail_with_summary(
@@ -336,12 +411,25 @@ jobs:
               exit 1
             fi
             python3 - <<'PY'
-          import base64, os, pathlib
-          raw = "".join(os.environ["KEYSTORE_BASE64"].replace("\ufeff", "").split())
-          pad = (-len(raw)) % 4
+          import base64, os, pathlib, sys
+          raw = os.environ["KEYSTORE_BASE64"].replace("\ufeff", "").strip()
+          if raw.startswith("```"):
+              lines = raw.splitlines()[1:]
+              if lines and lines[-1].strip() == "```":
+                  lines = lines[:-1]
+              raw = "\n".join(lines).strip()
+          if len(raw) >= 2 and ((raw[0] == '"' and raw[-1] == '"') or (raw[0] == "'" and raw[-1] == "'")):
+              raw = raw[1:-1].strip()
+          compact = "".join(raw.split())
+          pad = (-len(compact)) % 4
           if pad:
-              raw += "=" * pad
-          pathlib.Path("my-upload-key.jks").write_bytes(base64.b64decode(raw, validate=False))
+              compact += "=" * pad
+          try:
+              data = base64.b64decode(compact, validate=True)
+          except Exception as exc:
+              print(f"::error::KEYSTORE_BASE64 is invalid Base64 ({exc}).")
+              sys.exit(1)
+          pathlib.Path("my-upload-key.jks").write_bytes(data)
           PY
             "$GRADLE_CMD" :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
@@ -413,7 +501,10 @@ jobs:
           actual_web_client = read_res_str("default_web_client_id")
           actual_db_id = read_res_str("firestore_database_id")
 
-          sig_out = subprocess.run([apksigner, "verify", "--print-certs", str(apk)], capture_output=True, text=True).stdout
+          sig_res = subprocess.run([apksigner, "verify", "--print-certs", str(apk)], capture_output=True, text=True)
+          if sig_res.returncode != 0:
+              fail_apk(f"apksigner verification failed on built APK (exit {sig_res.returncode}): {(sig_res.stderr or sig_res.stdout).strip()[:200]}")
+          sig_out = sig_res.stdout
           m_sha1 = re.search(r"SHA-1 digest:\s*([0-9a-fA-F:]+)", sig_out)
           m_sha256 = re.search(r"SHA-256 digest:\s*([0-9a-fA-F:]+)", sig_out)
           actual_sha1_norm = m_sha1.group(1).replace(":", "").lower() if m_sha1 else ""
@@ -447,7 +538,20 @@ jobs:
           write_out("signer_sha1", actual_sha1_colon)
           write_out("signer_sha256", actual_sha256_colon)
           write_out("sha_match_status", "VERIFIED MATCH (Google Login ready)")
+
+          with open(".apk_verified.env", "w", encoding="utf-8") as f:
+              f.write(f"ACTUAL_PKG='{actual_pkg}'\n")
+              f.write(f"ACTUAL_PID='{actual_pid}'\n")
+              f.write(f"ACTUAL_VERSION='{actual_vn} ({actual_vc})'\n")
+              f.write(f"ACTUAL_SHA1='{actual_sha1_colon}'\n")
+              f.write(f"ACTUAL_SHA256='{actual_sha256_colon}'\n")
           PY
+
+          # Source verified actual values into this same shell step before writing summary
+          if [ -f .apk_verified.env ]; then
+            . ./.apk_verified.env
+            rm -f .apk_verified.env
+          fi
 
           if [ -n "$CLOUDINARY_CLOUD_NAME" ] && [ -n "$CLOUDINARY_UPLOAD_PRESET" ]; then
             CLOUD_STATUS="Configured"
@@ -464,11 +568,12 @@ jobs:
             echo "| Item | Verified Value inside APK |"
             echo "| --- | --- |"
             echo "| APK Type | $APK_TYPE |"
-            echo "| Package ID | \`${EXPECTED_PACKAGE}\` |"
-            echo "| Firebase Project ID | \`${EXPECTED_PROJECT_ID}\` |"
+            echo "| Package ID | \`${ACTUAL_PKG:-unknown}\` |"
+            echo "| Version | \`${ACTUAL_VERSION:-unknown}\` |"
+            echo "| Firebase Project ID | \`${ACTUAL_PID:-unknown}\` |"
             echo "| Firebase Config Source | $FIREBASE_STATUS |"
-            echo "| APK Signer SHA-1 | \`${EXPECTED_SHA1}\` |"
-            echo "| APK Signer SHA-256 | \`${EXPECTED_SHA256}\` |"
+            echo "| APK Signer SHA-1 | \`${ACTUAL_SHA1:-unknown}\` |"
+            echo "| APK Signer SHA-256 | \`${ACTUAL_SHA256:-unknown}\` |"
             echo "| Google Login SHA-1 Match | VERIFIED MATCH |"
             echo "| Facebook Login SDK | $FB_STATUS |"
             echo "| Cloudinary Upload | $CLOUD_STATUS |"
@@ -501,3 +606,9 @@ jobs:
             Tap **VideoEarnBD.apk** below to download and install directly on your Android phone (no ZIP extraction needed).
           make_latest: true
           files: VideoEarnBD.apk
+
+      - name: Clean up temporary keystore files
+        if: always()
+        run: |
+          rm -f debug.keystore my-upload-key.jks .apk_verified.env
+          echo "Temporary signing files removed from runner workspace."
