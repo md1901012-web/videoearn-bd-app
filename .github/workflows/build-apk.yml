@@ -59,7 +59,24 @@ jobs:
             echo "::warning::sdkmanager not found; relying on preinstalled SDK in $SDK_DIR."
           fi
 
+      - name: Detect Signing Mode (Debug vs Release)
+        id: signing_mode
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "Detected signing mode: RELEASE (all 4 release keystore secrets present)"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "Detected signing mode: DEBUG (using DEBUG_KEYSTORE_BASE64 secret)"
+          fi
+
       - name: Prepare & Strictly Verify Debug Keystore
+        if: steps.signing_mode.outputs.mode == 'debug'
         env:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
@@ -75,19 +92,20 @@ jobs:
           gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
           gh_output = os.environ.get("GITHUB_OUTPUT", "")
 
-          def fail_with_summary(msg: str, details_lines=None) -> None:
-              print(f"::error::{msg}")
+          def fail_with_summary(code: str, msg: str, details_lines=None) -> None:
+              print(f"::error::[{code}] {msg}")
               if gh_summary:
                   with open(gh_summary, "a", encoding="utf-8") as f:
-                      f.write(f"### Keystore Verification FAILED\n{msg}\n\n")
+                      f.write(f"### Keystore Verification FAILED (`{code}`)\n{msg}\n\n")
                       if details_lines:
                           for line in details_lines:
                               f.write(f"- {line}\n")
                           f.write("\n")
               sys.exit(1)
 
-          def strip_b64_wrapper(raw_text: str) -> str:
-              cleaned = raw_text.replace("\ufeff", "").strip()
+          def strip_invisible_and_wrappers(raw_text: str) -> str:
+              # Remove BOM and Android/chat copy-paste invisible zero-width characters (never prints secret).
+              cleaned = re.sub(r"[\ufeff\u200b\u200c\u200d\u2060\u00a0]", "", raw_text).strip()
               if cleaned.startswith("```"):
                   lines = cleaned.splitlines()
                   if lines and lines[0].lstrip().startswith("```"):
@@ -100,22 +118,29 @@ jobs:
                   or (cleaned[0] == "'" and cleaned[-1] == "'")
               ):
                   cleaned = cleaned[1:-1].strip()
+              if cleaned.lower().startswith("base64:"):
+                  cleaned = cleaned[7:].strip()
               return "".join(cleaned.split())
 
           def decode_strict_b64(raw_text: str):
-              compact = strip_b64_wrapper(raw_text)
+              compact = strip_invisible_and_wrappers(raw_text)
               if not compact:
-                  return None, "empty after trimming whitespace/quotes"
-              pad = (-len(compact)) % 4
-              if pad:
-                  compact += "=" * pad
+                  return None, 0, "empty after removing whitespace/invisible chars"
+              # Support URL-safe Base64 if exclusively '-'/'_' (no '+'/'/')
+              if ("-" in compact or "_" in compact) and ("+" not in compact and "/" not in compact):
+                  compact = compact.replace("-", "+").replace("_", "/")
+              core = compact.rstrip("=")
+              if len(core) % 4 == 1:
+                  return None, len(compact), f"truncated or corrupted Base64 length ({len(compact)} chars; expected ~3536)"
+              pad = (-len(core)) % 4
+              padded = core + ("=" * pad)
               try:
-                  data = base64.b64decode(compact, validate=True)
+                  data = base64.b64decode(padded, validate=True)
               except Exception as exc:
-                  return None, f"invalid Base64 characters or padding ({exc})"
+                  return None, len(compact), f"invalid Base64 characters or padding ({exc})"
               if not data:
-                  return None, "decoded to 0 bytes"
-              return data, None
+                  return None, len(compact), "decoded to 0 bytes"
+              return data, len(compact), None
 
           def inspect_ks(path: pathlib.Path):
               if not path.is_file() or path.stat().st_size == 0:
@@ -147,78 +172,81 @@ jobs:
                   return None, "could not read SHA1 fingerprint from keytool output"
               return {"sha1": sha1, "sha256": sha256, "entry_type": entry_type}, None
 
-          def check_b64_source(raw_text: str):
-              data, dec_err = decode_strict_b64(raw_text)
-              if dec_err:
-                  return None, None, dec_err
-              with tempfile.NamedTemporaryFile(suffix=".jks") as tf:
-                  tf.write(data)
-                  tf.flush()
-                  info, ks_err = inspect_ks(pathlib.Path(tf.name))
-                  if ks_err:
-                      return data, None, ks_err
-                  return data, info, None
-
-          # Strictly require DEBUG_KEYSTORE_BASE64 secret — NEVER fall back to repository files or random keystores.
           print("=== Keystore Security Check (no secret values printed) ===")
-          secret_status = f"set ({len(secret_b64)} chars)" if secret_b64.strip() else "MISSING / EMPTY"
-          print(f"- DEBUG_KEYSTORE_BASE64 secret: {secret_status}")
+          raw_len = len(secret_b64)
+          print(f"- DEBUG_KEYSTORE_BASE64 secret: {'set (' + str(raw_len) + ' raw chars)' if secret_b64.strip() else 'MISSING / EMPTY'}")
+          print(f"- Expected debug.keystore.base64 length: ~3536 chars (~2650 decoded bytes)")
 
-          # Fail if someone accidentally committed a debug keystore file into the repository.
           if b64_file.is_file():
-              print("::warning::debug.keystore.base64 was found in the checkout. Remove it from Git history/repo and keep it in .gitignore; workflow will NOT read it.")
+              print("::warning::debug.keystore.base64 was found in the checkout. Keep it out of Git; workflow ignores it and reads only DEBUG_KEYSTORE_BASE64 secret.")
 
           diag_summary = [
-              f"`DEBUG_KEYSTORE_BASE64` secret: {secret_status}",
-              f"Expected alias: `androiddebugkey` (Entry type: `PrivateKeyEntry`)",
+              f"`DEBUG_KEYSTORE_BASE64` raw length: `{raw_len}` chars (valid keystore is ~3536 chars / 2650 bytes)",
+              "Expected alias: `androiddebugkey` (Entry type: `PrivateKeyEntry`)",
               f"Expected SHA-1: `{expected_sha1}`",
               f"Expected SHA-256: `{expected_sha256}`",
           ]
 
           if not secret_b64.strip():
               fail_with_summary(
+                  "MISSING_SECRET",
                   "DEBUG_KEYSTORE_BASE64 GitHub Secret is missing or empty. "
-                  "Add the Base64-encoded debug.keystore (matching SHA-1 "
+                  "Add the exact Base64 of debug.keystore (3536 chars, SHA-1 "
                   f"{expected_sha1}) under GitHub -> Settings -> Secrets and variables -> Actions -> Repository secrets -> DEBUG_KEYSTORE_BASE64. "
-                  "Refusing to read any committed keystore file or auto-generate a random keystore.",
+                  "Refusing to read committed files or generate a random keystore.",
                   diag_summary,
               )
 
-          data, info, err = check_b64_source(secret_b64)
-          if err:
+          data, clean_len, dec_err = decode_strict_b64(secret_b64)
+          if dec_err:
               fail_with_summary(
-                  f"DEBUG_KEYSTORE_BASE64 secret is invalid or corrupt: {err}. "
-                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the exact Base64 of the valid debug.keystore "
-                  f"(alias 'androiddebugkey', SHA-1 {expected_sha1}). Refusing to auto-generate a random keystore.",
-                  diag_summary,
+                  "INVALID_BASE64",
+                  f"DEBUG_KEYSTORE_BASE64 secret could not be decoded ({dec_err}). "
+                  "Re-copy the full single-line Base64 of debug.keystore (~3536 chars) and update DEBUG_KEYSTORE_BASE64 in Repository secrets.",
+                  diag_summary + [f"Cleaned length: `{clean_len}` chars"],
+              )
+
+          print(f"- Decoded keystore bytes: {len(data)} bytes (cleaned Base64: {clean_len} chars)")
+          with tempfile.NamedTemporaryFile(suffix=".jks") as tf:
+              tf.write(data)
+              tf.flush()
+              info, ks_err = inspect_ks(pathlib.Path(tf.name))
+
+          if ks_err:
+              fail_with_summary(
+                  "KEYTOOL_FAILED",
+                  f"DEBUG_KEYSTORE_BASE64 decoded to {len(data)} bytes but failed keytool check: {ks_err}. "
+                  "Verify the secret is the exact debug.keystore (PKCS12/JKS, alias 'androiddebugkey', password 'android').",
+                  diag_summary + [f"Decoded bytes: `{len(data)}`"],
               )
 
           actual_sha1 = info["sha1"]
           actual_sha256 = info["sha256"]
           actual_norm = actual_sha1.replace(":", "").lower()
-          print(f"Entry type:     {info['entry_type']}")
-          print(f"Actual SHA-1:   {actual_sha1}")
-          print(f"Expected SHA-1: {expected_sha1}")
-          print(f"Actual SHA-256: {actual_sha256}")
+          print(f"- Entry type:     {info['entry_type']}")
+          print(f"- Actual SHA-1:   {actual_sha1}")
+          print(f"- Expected SHA-1: {expected_sha1}")
+          print(f"- Actual SHA-256: {actual_sha256}")
 
           if actual_norm != expected_norm:
               fail_with_summary(
+                  "WRONG_SHA1",
                   f"WRONG SIGNING KEYSTORE in DEBUG_KEYSTORE_BASE64 secret! "
                   f"Actual SHA-1={actual_sha1}, Expected SHA-1={expected_sha1}. "
-                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the matching keystore. "
-                  "Refusing to auto-generate a random keystore.",
-                  diag_summary,
+                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the matching debug.keystore.",
+                  diag_summary + [f"Actual SHA-1: `{actual_sha1}`"],
               )
           if expected_sha256 and actual_sha256 and actual_sha256 != expected_sha256:
               fail_with_summary(
+                  "WRONG_SHA256",
                   f"SHA-256 mismatch in DEBUG_KEYSTORE_BASE64 secret! "
-                  f"Actual SHA-256={actual_sha256}, Expected SHA-256={expected_sha256}. "
-                  "Update DEBUG_KEYSTORE_BASE64 in GitHub Actions Repository secrets with the matching keystore.",
-                  diag_summary,
+                  f"Actual SHA-256={actual_sha256}, Expected SHA-256={expected_sha256}.",
+                  diag_summary + [f"Actual SHA-256: `{actual_sha256}`"],
               )
 
-          # Only write debug.keystore AFTER all cryptographic checks pass.
+          # Write debug.keystore ONLY after all cryptographic checks succeed, with restricted perms.
           ks_path.write_bytes(data)
+          os.chmod(ks_path, 0o600)
           if gh_output:
               with open(gh_output, "a", encoding="utf-8") as f:
                   f.write("keystore_source=DEBUG_KEYSTORE_BASE64 secret (verified)\n")
@@ -413,8 +441,8 @@ jobs:
               exit 1
             fi
             python3 - <<'PY'
-          import base64, os, pathlib, sys
-          raw = os.environ["KEYSTORE_BASE64"].replace("\ufeff", "").strip()
+          import base64, os, pathlib, re, subprocess, sys
+          raw = re.sub(r"[\ufeff\u200b\u200c\u200d\u2060\u00a0]", "", os.environ["KEYSTORE_BASE64"]).strip()
           if raw.startswith("```"):
               lines = raw.splitlines()[1:]
               if lines and lines[-1].strip() == "```":
@@ -423,15 +451,36 @@ jobs:
           if len(raw) >= 2 and ((raw[0] == '"' and raw[-1] == '"') or (raw[0] == "'" and raw[-1] == "'")):
               raw = raw[1:-1].strip()
           compact = "".join(raw.split())
-          pad = (-len(compact)) % 4
-          if pad:
-              compact += "=" * pad
+          if ("-" in compact or "_" in compact) and ("+" not in compact and "/" not in compact):
+              compact = compact.replace("-", "+").replace("_", "/")
+          core = compact.rstrip("=")
+          if not core or len(core) % 4 == 1:
+              print("::error::KEYSTORE_BASE64 is empty or truncated.")
+              sys.exit(1)
+          padded = core + ("=" * ((-len(core)) % 4))
           try:
-              data = base64.b64decode(compact, validate=True)
+              data = base64.b64decode(padded, validate=True)
           except Exception as exc:
               print(f"::error::KEYSTORE_BASE64 is invalid Base64 ({exc}).")
               sys.exit(1)
-          pathlib.Path("my-upload-key.jks").write_bytes(data)
+          jks_path = pathlib.Path("my-upload-key.jks")
+          jks_path.write_bytes(data)
+          os.chmod(jks_path, 0o600)
+
+          env = os.environ.copy()
+          env["LC_ALL"] = "C"
+          res = subprocess.run(
+              ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "STORE_PASSWORD", "-alias", os.environ["KEY_ALIAS"]],
+              capture_output=True, text=True, env=env,
+          )
+          if res.returncode != 0:
+              err_line = next((ln.strip() for ln in (res.stderr or res.stdout).splitlines() if ln.strip()), "unknown keytool error")
+              print(f"::error::Release keystore verification failed (exit {res.returncode}): {err_line[:180]}")
+              sys.exit(1)
+          if "Entry type: PrivateKeyEntry" not in res.stdout:
+              print("::error::Release keystore alias 'upload' is not a PrivateKeyEntry.")
+              sys.exit(1)
+          print("VERIFIED: Release keystore restored and validated with keytool (PrivateKeyEntry).")
           PY
             "$GRADLE_CMD" :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
@@ -482,14 +531,19 @@ jobs:
           aapt2 = str(aapt2_list[-1])
           apksigner = str(apksigner_list[-1])
 
-          badging = subprocess.run([aapt2, "dump", "badging", str(apk)], capture_output=True, text=True).stdout
+          badg_res = subprocess.run([aapt2, "dump", "badging", str(apk)], capture_output=True, text=True)
+          if badg_res.returncode != 0:
+              fail_apk(f"aapt2 dump badging failed (exit {badg_res.returncode}): {(badg_res.stderr or badg_res.stdout).strip()[:200]}")
+          badging = badg_res.stdout
           m_pkg = re.search(r"package:\s+name='([^']+)'\s+versionCode='([^']+)'\s+versionName='([^']+)'", badging)
           actual_pkg = m_pkg.group(1) if m_pkg else "unknown"
           actual_vc = m_pkg.group(2) if m_pkg else "unknown"
           actual_vn = m_pkg.group(3) if m_pkg else "unknown"
 
-          res_dump = subprocess.run([aapt2, "dump", "resources", str(apk)], capture_output=True, text=True).stdout
-          res_lines = res_dump.splitlines()
+          res_proc = subprocess.run([aapt2, "dump", "resources", str(apk)], capture_output=True, text=True)
+          if res_proc.returncode != 0:
+              fail_apk(f"aapt2 dump resources failed (exit {res_proc.returncode}): {(res_proc.stderr or res_proc.stdout).strip()[:200]}")
+          res_lines = res_proc.stdout.splitlines()
           def read_res_str(name: str) -> str:
               for i, line in enumerate(res_lines):
                   if f"string/{name}" in line and i + 1 < len(res_lines):
