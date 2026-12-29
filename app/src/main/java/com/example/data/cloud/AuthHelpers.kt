@@ -139,9 +139,15 @@ object AuthValidation {
                     "এই লগইন পদ্ধতিটি Firebase Console-এ চালু নেই।"
                 }
             }
+            code == "ERROR_PROVIDER_ALREADY_LINKED" ->
+                "এই লগইন পদ্ধতিটি ইতিমধ্যেই আপনার অ্যাকাউন্টে যুক্ত আছে।"
+            code == "ERROR_CREDENTIAL_ALREADY_IN_USE" ||
+                msg.contains("already in use", ignoreCase = true) ||
+                msg.contains("already associated with a different", ignoreCase = true) ->
+                "এই মোবাইল নম্বর/অ্যাকাউন্টটি ইতিমধ্যেই অন্য একটি VideoEarn BD অ্যাকাউন্টের সাথে যুক্ত আছে। ডুপ্লিকেট অ্যাকাউন্ট এড়াতে আগের অ্যাকাউন্টেই লগইন করুন।"
             error is FirebaseAuthUserCollisionException ||
                 code == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
-                "এই ইমেইল/নম্বর ইতিমধ্যেই অন্য একটি পদ্ধতিতে যুক্ত আছে। আগের পদ্ধতিতে লগইন করুন।"
+                "এই ইমেইল/নম্বর ইতিমধ্যেই অন্য একটি পদ্ধতিতে যুক্ত আছে। আগের পদ্ধতিতে লগইন করে Profile → লিঙ্কড অ্যাকাউন্ট থেকে যুক্ত করুন।"
             code == "ERROR_INVALID_VERIFICATION_CODE" ||
                 msg.contains("verification code", ignoreCase = true) ->
                 "ভুল OTP কোড। SMS-এর ৬ সংখ্যার সঠিক কোড দিন।"
@@ -308,13 +314,33 @@ fun signInWithGoogleCredentialManager(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
                 val isNew = result.additionalUserInfo?.isNewUser ?: false
+                AuthDiagnostics.recordEvent(
+                    provider = "GOOGLE",
+                    step = "NATIVE_SIGN_IN",
+                    success = true,
+                    message = "Signed in (isNew=$isNew)"
+                )
                 onAuthSuccess(isNew)
             } else {
+                AuthDiagnostics.recordEvent(
+                    provider = "GOOGLE",
+                    step = "NATIVE_SIGN_IN",
+                    success = false,
+                    message = "Unexpected credential type: ${cred.type}"
+                )
                 onAuthError("Unexpected credential type returned by Google.")
             }
         } catch (e: GetCredentialCancellationException) {
             val raw = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }
-            Log.w("Auth", "Google Sign-In flow cancelled (type=${e.type}): $raw", e)
+            val diag = AuthDiagnostics.shortLine(context)
+            Log.w("Auth", "Google Sign-In flow cancelled (type=${e.type}): $raw | $diag", e)
+            AuthDiagnostics.recordEvent(
+                provider = "GOOGLE",
+                step = "NATIVE_SIGN_IN",
+                success = false,
+                errorCode = "CANCELLED/${e.type}",
+                message = raw.ifBlank { "Cancelled by user or Play Services" }
+            )
             val isReauthError = raw.contains("[16]", ignoreCase = false) ||
                 raw.contains("Account reauth failed", ignoreCase = true)
             val isConfigError = raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
@@ -324,22 +350,51 @@ fun signInWithGoogleCredentialManager(
                 raw.contains("SHA", ignoreCase = true)
             val hint = when {
                 isReauthError ->
-                    "Google Play Services যাচাই ব্যর্থ ([16] Account reauth failed)। সঠিক Firebase google-services.json ও SHA-1/SHA-256 মিলিয়ে নিন, অথবা নিচের 'Browser দিয়ে Google লগইন করুন' বাটনটি ব্যবহার করুন।"
+                    "Google Play Services যাচাই ব্যর্থ ([16] Account reauth failed)। সঠিক Firebase google-services.json ও SHA-1/SHA-256 মিলিয়ে নিন, অথবা নিচের 'Browser দিয়ে Google লগইন করুন' বাটনটি ব্যবহার করুন।\n[$diag]"
                 isConfigError ->
-                    "Google Play Services কনফিগারেশন ত্রুটি ($raw)। নিচের 'Browser দিয়ে Google লগইন' বাটনটি ব্যবহার করুন।"
+                    "Google Play Services কনফিগারেশন ত্রুটি ($raw)। নিচের 'Browser দিয়ে Google লগইন' বাটনটি ব্যবহার করুন।\n[$diag]"
                 else -> null
             }
             onAuthCancelled(hint)
         } catch (e: NoCredentialException) {
             Log.w("Auth", "No Google credential available on device: ${e.message}", e)
+            AuthDiagnostics.recordEvent(
+                provider = "GOOGLE",
+                step = "NATIVE_SIGN_IN",
+                success = false,
+                errorCode = "NO_CREDENTIAL",
+                message = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }
+            )
             onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.GOOGLE))
         } catch (e: GetCredentialException) {
-            Log.e("Auth", "Credential Manager error (type=${e.type}): ${e.errorMessage}", e)
-            onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.GOOGLE))
+            val raw = e.errorMessage?.toString().orEmpty().ifBlank { e.message.orEmpty() }
+            val diag = AuthDiagnostics.shortLine(context)
+            Log.e("Auth", "Credential Manager error (type=${e.type}): $raw | $diag", e)
+            AuthDiagnostics.recordEvent(
+                provider = "GOOGLE",
+                step = "NATIVE_SIGN_IN",
+                success = false,
+                errorCode = e.type,
+                message = raw.ifBlank { e.javaClass.simpleName }
+            )
+            val baseMsg = AuthValidation.mapAuthError(e, AuthProviderKind.GOOGLE)
+            val includeDiag = raw.contains("[16]", ignoreCase = false) ||
+                raw.contains("reauth", ignoreCase = true) ||
+                raw.contains("DEVELOPER_ERROR", ignoreCase = true) ||
+                raw.contains("SHA", ignoreCase = true)
+            onAuthError(if (includeDiag) "$baseMsg\n[$diag]" else baseMsg)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
+            val diag = AuthDiagnostics.shortLine(context)
+            Log.e("Auth", "Google Sign-In failed | $diag", e)
+            AuthDiagnostics.recordEvent(
+                provider = "GOOGLE",
+                step = "NATIVE_SIGN_IN",
+                success = false,
+                errorCode = (e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName,
+                message = e.localizedMessage.orEmpty().ifBlank { e.javaClass.simpleName }
+            )
             onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.GOOGLE))
         }
     }
@@ -361,32 +416,43 @@ fun signInWithGoogleOAuthFallback(
         return
     }
     if (!isFirebaseInitialized(context)) {
+        AuthDiagnostics.recordEvent("GOOGLE", "BROWSER_OAUTH", false, "Firebase uninitialized", "NO_FIREBASE")
         onAuthError(MISSING_FIREBASE_CONFIG_MSG)
         return
     }
     val provider = try {
         OAuthProvider.newBuilder("google.com").apply {
             scopes = listOf("email", "profile")
+            addCustomParameter("prompt", "select_account")
         }.build()
     } catch (e: Exception) {
         Log.e("Auth", "Google OAuthProvider not supported via builder", e)
+        AuthDiagnostics.recordEvent("GOOGLE", "BROWSER_OAUTH", false, e.message.orEmpty(), e.javaClass.simpleName)
         onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.GOOGLE))
         return
     }
     scope.launch {
         try {
             val pending = Firebase.auth.pendingAuthResult
-            val result = if (pending != null) {
+            val result = if (pending != null && (!pending.isComplete || pending.isSuccessful)) {
                 pending.await()
             } else {
                 Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
             }
             val isNew = result.additionalUserInfo?.isNewUser ?: false
+            AuthDiagnostics.recordEvent("GOOGLE", "BROWSER_OAUTH", true, "Signed in via browser (isNew=$isNew)")
             onAuthSuccess(isNew)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e("Auth", "Google Browser OAuth fallback failed", e)
+            AuthDiagnostics.recordEvent(
+                provider = "GOOGLE",
+                step = "BROWSER_OAUTH",
+                success = false,
+                errorCode = (e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName,
+                message = e.localizedMessage.orEmpty().ifBlank { e.javaClass.simpleName }
+            )
             onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.GOOGLE))
         }
     }
@@ -403,7 +469,8 @@ fun startPhoneOtpVerification(
     scope: CoroutineScope,
     onCodeSent: (verificationId: String, token: PhoneAuthProvider.ForceResendingToken) -> Unit,
     onAutoVerifiedSuccess: (isNewUser: Boolean) -> Unit,
-    onVerificationFailed: (String) -> Unit
+    onVerificationFailed: (String) -> Unit,
+    linkToCurrentUser: Boolean = false
 ) {
     val activity = context.findHostActivity() ?: run {
         onVerificationFailed("Unable to launch Phone Verification without an Activity context.")
@@ -417,13 +484,32 @@ fun startPhoneOtpVerification(
         override fun onVerificationCompleted(credential: PhoneAuthCredential) {
             scope.launch {
                 try {
-                    val result = Firebase.auth.signInWithCredential(credential).await()
+                    val result = if (linkToCurrentUser) {
+                        val currentUser = Firebase.auth.currentUser
+                            ?: throw IllegalStateException("No signed-in user to link.")
+                        currentUser.linkWithCredential(credential).await()
+                    } else {
+                        Firebase.auth.signInWithCredential(credential).await()
+                    }
                     val isNew = result.additionalUserInfo?.isNewUser ?: false
+                    AuthDiagnostics.recordEvent(
+                        "PHONE",
+                        if (linkToCurrentUser) "AUTO_LINK" else "AUTO_VERIFY",
+                        true,
+                        if (linkToCurrentUser) "Auto-linked phone" else "Auto-verified (isNew=$isNew)"
+                    )
                     onAutoVerifiedSuccess(isNew)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    Log.e("Auth", "Auto phone credential sign-in failed", e)
+                    Log.e("Auth", "Auto phone credential operation failed", e)
+                    AuthDiagnostics.recordEvent(
+                        "PHONE",
+                        if (linkToCurrentUser) "AUTO_LINK" else "AUTO_VERIFY",
+                        false,
+                        e.localizedMessage.orEmpty().ifBlank { e.javaClass.simpleName },
+                        (e as? FirebaseAuthException)?.errorCode
+                    )
                     onVerificationFailed(AuthValidation.mapAuthError(e, AuthProviderKind.PHONE))
                 }
             }
@@ -431,6 +517,13 @@ fun startPhoneOtpVerification(
 
         override fun onVerificationFailed(e: FirebaseException) {
             Log.e("Auth", "Phone OTP verification failed", e)
+            AuthDiagnostics.recordEvent(
+                "PHONE",
+                "SEND_OTP",
+                false,
+                e.localizedMessage.orEmpty().ifBlank { e.javaClass.simpleName },
+                (e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName
+            )
             onVerificationFailed(AuthValidation.mapAuthError(e, AuthProviderKind.PHONE))
         }
 
@@ -438,6 +531,7 @@ fun startPhoneOtpVerification(
             verificationId: String,
             token: PhoneAuthProvider.ForceResendingToken
         ) {
+            AuthDiagnostics.recordEvent("PHONE", "SEND_OTP", true, "OTP SMS dispatched")
             onCodeSent(verificationId, token)
         }
     }
@@ -454,6 +548,7 @@ fun startPhoneOtpVerification(
         PhoneAuthProvider.verifyPhoneNumber(builder.build())
     } catch (e: Throwable) {
         Log.e("Auth", "verifyPhoneNumber threw synchronously", e)
+        AuthDiagnostics.recordEvent("PHONE", "SEND_OTP", false, e.localizedMessage.orEmpty(), e.javaClass.simpleName)
         onVerificationFailed(AuthValidation.mapAuthError(e, AuthProviderKind.PHONE))
     }
 }
@@ -478,20 +573,27 @@ fun verifyPhoneOtpCode(
             val credential = PhoneAuthProvider.getCredential(verificationId, otpCode.trim())
             val result = Firebase.auth.signInWithCredential(credential).await()
             val isNew = result.additionalUserInfo?.isNewUser ?: false
+            AuthDiagnostics.recordEvent("PHONE", "VERIFY_OTP", true, "OTP verified (isNew=$isNew)")
             onAuthSuccess(isNew)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             Log.e("Auth", "OTP code sign-in failed", e)
+            AuthDiagnostics.recordEvent(
+                "PHONE",
+                "VERIFY_OTP",
+                false,
+                e.localizedMessage.orEmpty().ifBlank { e.javaClass.simpleName },
+                (e as? FirebaseAuthException)?.errorCode ?: e.javaClass.simpleName
+            )
             onAuthError(AuthValidation.mapAuthError(e, AuthProviderKind.PHONE))
         }
     }
 }
 
 /**
- * Initiates REAL Facebook OAuth Sign-In via Firebase Auth's built-in OAuthProvider flow.
- * Avoids Meta SDK startup crashes when Meta App ID is not yet embedded in AndroidManifest.xml.
- * Requires Facebook provider enabled in Firebase Console -> Authentication -> Sign-in method -> Facebook.
+ * Initiates REAL Facebook Login via Meta Facebook Android SDK when configured in Secrets.
+ * Never crashes or fabricates fake credentials when FACEBOOK_APP_ID / FACEBOOK_CLIENT_TOKEN are unset.
  */
 fun signInWithFacebookOAuth(
     context: Context,
@@ -499,12 +601,12 @@ fun signInWithFacebookOAuth(
     onAuthSuccess: (isNewUser: Boolean) -> Unit,
     onAuthError: (String) -> Unit
 ) {
-    // Firebase Auth Android SDK explicitly throws IllegalArgumentException for
-    // OAuthProvider.newBuilder("facebook.com") due to Facebook TOS requiring the
-    // Meta Facebook Android SDK with a registered Meta App ID & Client Token.
-    Log.w("Auth", "Facebook Sign-In requires the Meta Facebook Android SDK and registered App ID/Client Token.")
-    onAuthError(
-        "Facebook Login চালু করতে Meta Facebook Android SDK এবং আপনার নিজস্ব Meta App ID ও Client Token যোগ করে Firebase Console-এ Facebook Provider চালু করতে হবে। এই মুহূর্তে Google/Gmail অথবা Mobile OTP ব্যবহার করুন।"
+    FacebookAuthHelper.signInOrLinkWithFacebook(
+        context = context,
+        scope = scope,
+        linkToCurrentUser = false,
+        onAuthSuccess = onAuthSuccess,
+        onAuthError = onAuthError
     )
 }
 

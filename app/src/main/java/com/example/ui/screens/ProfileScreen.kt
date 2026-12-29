@@ -90,6 +90,7 @@ import com.example.data.model.ModerationStatus
 import com.example.data.model.ThemeMode
 import com.example.data.model.VideoVisibility
 import com.example.ui.components.EmptyStateView
+import com.example.ui.components.LinkedAccountsCard
 import com.example.ui.components.VideoPosterThumbnail
 import com.example.ui.components.formatCompactCount
 import kotlinx.coroutines.Dispatchers
@@ -345,6 +346,9 @@ fun ProfileScreen(
                 }
             }
         }
+
+        // Linked Accounts (Google, Phone OTP +880, Facebook)
+        LinkedAccountsCard(isBengali = language == AppLanguage.BENGALI)
 
         // Account Safety Status & Appeal Card
         val accountStatus = AccountStatus.entries.firstOrNull { it.key == user?.accountStatus } ?: AccountStatus.ACTIVE

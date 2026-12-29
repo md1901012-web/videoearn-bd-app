@@ -73,12 +73,15 @@ import androidx.credentials.CredentialManager
 import com.example.data.cloud.AuthMode
 import com.example.data.cloud.AuthProviderKind
 import com.example.data.cloud.AuthValidation
+import com.example.data.cloud.FacebookAuthHelper
 import com.example.data.cloud.attemptAutoGoogleSignIn
 import com.example.data.cloud.signInWithFacebookOAuth
 import com.example.data.cloud.signInWithGoogleCredentialManager
 import com.example.data.cloud.signInWithGoogleOAuthFallback
 import com.example.data.cloud.startPhoneOtpVerification
 import com.example.data.cloud.verifyPhoneOtpCode
+import com.example.ui.components.AuthDiagnosticsDialog
+import com.example.ui.components.OtpCodeInput
 import com.example.ui.theme.EmeraldPrimaryDark
 import com.example.ui.theme.GoldSecondaryDark
 import com.example.ui.theme.ShaplaTertiaryDark
@@ -123,6 +126,7 @@ fun AuthScreen(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var infoMessage by remember { mutableStateOf<String?>(null) }
     var showGoogleOAuthFallback by remember { mutableStateOf(false) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var autoSignInJob by remember { mutableStateOf<Job?>(null) }
 
     var phoneInput by remember { mutableStateOf("") }
@@ -192,32 +196,55 @@ fun AuthScreen(
                 Spacer(Modifier.size(48.dp))
             }
 
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = Color.White.copy(alpha = 0.1f),
-                modifier = Modifier
-                    .height(48.dp)
-                    .clickable { isBengali = !isBengali }
-                    .testTag("auth_lang_toggle")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                IconButton(
+                    onClick = { showDiagnostics = true },
+                    modifier = Modifier.testTag("auth_diagnostics_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Filled.Translate,
-                        contentDescription = null,
-                        tint = EmeraldPrimaryDark,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = if (isBengali) "বাংলা / EN" else "EN / বাংলা",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White
+                        imageVector = Icons.Filled.Security,
+                        contentDescription = if (isBengali) "Auth ডায়াগনস্টিকস" else "Auth diagnostics",
+                        tint = EmeraldPrimaryDark
                     )
                 }
+
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = Color.White.copy(alpha = 0.1f),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .clickable { isBengali = !isBengali }
+                        .testTag("auth_lang_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Translate,
+                            contentDescription = null,
+                            tint = EmeraldPrimaryDark,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isBengali) "বাংলা / EN" else "EN / বাংলা",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White
+                        )
+                    }
+                }
             }
+        }
+
+        if (showDiagnostics) {
+            AuthDiagnosticsDialog(
+                isBengali = isBengali,
+                onDismiss = { showDiagnostics = false }
+            )
         }
 
         Column(
@@ -541,16 +568,21 @@ fun AuthScreen(
                                     }
                                 )
 
-                                // 3. Facebook Login (Requires Meta Facebook Android SDK + App ID/Client Token)
+                                // 3. Facebook Login (REAL Meta Facebook Android SDK, activated when Secrets are configured)
+                                val isFacebookReady = remember { FacebookAuthHelper.isConfigured() }
                                 ProviderActionButton(
                                     title = if (isBengali) {
                                         if (authMode == AuthMode.LOGIN) "Facebook দিয়ে লগইন" else "Facebook দিয়ে অ্যাকাউন্ট খুলুন"
                                     } else {
                                         if (authMode == AuthMode.LOGIN) "Continue with Facebook" else "Sign up with Facebook"
                                     },
-                                    badgeText = if (isBengali) "সেটআপ বাকি" else "SDK Needed",
-                                    badgeColor = GoldSecondaryDark,
-                                    containerColor = FacebookBlue.copy(alpha = 0.78f),
+                                    badgeText = if (isFacebookReady) {
+                                        if (isBengali) "চালু" else "OAuth"
+                                    } else {
+                                        if (isBengali) "সেটআপ বাকি" else "Setup Needed"
+                                    },
+                                    badgeColor = if (isFacebookReady) StatusSuccess else GoldSecondaryDark,
+                                    containerColor = if (isFacebookReady) FacebookBlue else FacebookBlue.copy(alpha = 0.78f),
                                     contentColor = Color.White,
                                     icon = Icons.Filled.Public,
                                     isLoading = loadingProvider == AuthProviderKind.FACEBOOK,
@@ -718,19 +750,23 @@ fun AuthScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = EmeraldPrimaryDark
                                 )
-                                OutlinedTextField(
-                                    value = otpInput,
-                                    onValueChange = { value ->
-                                        val digits = value.filter { it.isDigit() }.take(6)
-                                        otpInput = digits
-                                    },
-                                    label = { Text(if (isBengali) "৬ সংখ্যার OTP" else "6-digit code") },
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
-                                    colors = authTextFieldColors(),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("otp_code_input")
+                                OtpCodeInput(
+                                    otp = otpInput,
+                                    onOtpChange = { otpInput = it },
+                                    enabled = loadingProvider == null,
+                                    isError = !errorMessage.isNullOrBlank(),
+                                    accentColor = EmeraldPrimaryDark,
+                                    boxContainerColor = Color(0xFF0A1116),
+                                    digitColor = Color.White,
+                                    contentDesc = if (isBengali) "৬ সংখ্যার OTP কোড বক্স" else "6-digit OTP verification code"
+                                )
+                                Text(
+                                    text = if (isBengali)
+                                        "SMS থেকে ৬ সংখ্যার কোড কপি করে পেস্ট করলেও সব বক্সে বসে যাবে।"
+                                    else
+                                        "You can type digits or paste the full 6-digit SMS code.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.62f)
                                 )
                                 Button(
                                     onClick = {
@@ -856,11 +892,21 @@ fun AuthScreen(
                         tint = GoldSecondaryDark,
                         modifier = Modifier.size(18.dp)
                     )
+                    val isFbConfiguredFooter = remember { FacebookAuthHelper.isConfigured() }
                     Text(
-                        text = if (isBengali)
-                            "নিরাপদ Firebase Auth • কোনো Demo/ভুয়া লগইন নেই। Google ইতিমধ্যেই চালু আছে; Phone OTP ও Facebook-এর জন্য Firebase Console সেটআপ প্রয়োজন। Email/Password চালু নেই।"
-                        else
-                            "Secured by Firebase Auth. No fake/demo login. Google is active; Phone OTP & Facebook need Firebase Console setup. Email/Password is not enabled in this build.",
+                        text = if (isBengali) {
+                            if (isFbConfiguredFooter) {
+                                "নিরাপদ Firebase Auth • কোনো Demo/ভুয়া লগইন নেই। Google, Phone OTP ও Facebook চালু করতে Console provider সক্রিয় রাখুন।"
+                            } else {
+                                "নিরাপদ Firebase Auth • কোনো Demo/ভুয়া লগইন নেই। Google ও Phone OTP কোড প্রস্তুত (Phone Console-এ Enable করুন)। Facebook-এর জন্য Meta App ID/Client Token বাকি।"
+                            }
+                        } else {
+                            if (isFbConfiguredFooter) {
+                                "Secured by Firebase Auth. No fake/demo login. Keep Google, Phone, and Facebook enabled in Firebase Console."
+                            } else {
+                                "Secured by Firebase Auth. No fake/demo login. Google & Phone OTP code ready (enable Phone in Console). Facebook needs Meta App ID/Client Token."
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White.copy(alpha = 0.7f)
                     )

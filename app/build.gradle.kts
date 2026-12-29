@@ -45,6 +45,16 @@ android {
       "CLOUDINARY_UPLOAD_PRESET",
       "\"${System.getenv("CLOUDINARY_UPLOAD_PRESET") ?: ""}\""
     )
+    // Optional Meta Facebook Login SDK credentials (no fake defaults, never crashes when unset).
+    // Configure both in AI Studio Secrets or GitHub Actions Secrets once Meta App is ready.
+    val fbAppId = (System.getenv("FACEBOOK_APP_ID") ?: "").trim().filter { it.isDigit() }
+    val fbClientToken = (System.getenv("FACEBOOK_CLIENT_TOKEN") ?: "").trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    buildConfigField("String", "FACEBOOK_APP_ID", "\"$fbAppId\"")
+    buildConfigField("String", "FACEBOOK_CLIENT_TOKEN", "\"$fbClientToken\"")
+    manifestPlaceholders["FACEBOOK_LOGIN_SCHEME"] =
+      if (fbAppId.isNotEmpty()) "fb$fbAppId" else "fb-unconfigured"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -143,6 +153,7 @@ dependencies {
   implementation(libs.androidx.credentials)
   implementation(libs.androidx.credentials.play.services)
   implementation(libs.googleid)
+  implementation(libs.facebook.login)
   // implementation(libs.firebase.appcheck.recaptcha)
   // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)

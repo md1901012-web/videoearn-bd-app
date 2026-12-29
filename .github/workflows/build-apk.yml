@@ -307,6 +307,8 @@ jobs:
         env:
           CLOUDINARY_CLOUD_NAME: ${{ secrets.CLOUDINARY_CLOUD_NAME }}
           CLOUDINARY_UPLOAD_PRESET: ${{ secrets.CLOUDINARY_UPLOAD_PRESET }}
+          FACEBOOK_APP_ID: ${{ secrets.FACEBOOK_APP_ID }}
+          FACEBOOK_CLIENT_TOKEN: ${{ secrets.FACEBOOK_CLIENT_TOKEN }}
           REWARD_BACKEND_BASE_URL: ${{ secrets.REWARD_BACKEND_BASE_URL }}
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
@@ -369,6 +371,11 @@ jobs:
           else
             CLOUD_STATUS="Not set (local device fallback)"
           fi
+          if [ -n "$FACEBOOK_APP_ID" ] && [ -n "$FACEBOOK_CLIENT_TOKEN" ]; then
+            FB_STATUS="Configured (Meta SDK active)"
+          else
+            FB_STATUS="Not set (set FACEBOOK_APP_ID & FACEBOOK_CLIENT_TOKEN)"
+          fi
           {
             echo "### VideoEarn BD APK Build Summary"
             echo "| Item | Status |"
@@ -378,6 +385,7 @@ jobs:
             echo "| APK Signer SHA-1 | \`${SIGNER_SHA1:-unknown}\` |"
             echo "| APK Signer SHA-256 | \`${SIGNER_SHA256:-unknown}\` |"
             echo "| Google Login SHA-1 Match | $SHA_MATCH_STATUS |"
+            echo "| Facebook Login SDK | $FB_STATUS |"
             echo "| Cloudinary Upload | $CLOUD_STATUS |"
           } >> "$GITHUB_STEP_SUMMARY"
 
