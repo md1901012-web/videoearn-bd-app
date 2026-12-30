@@ -72,9 +72,9 @@ jobs:
           [ -n "$STORE_PASSWORD" ]  && echo "- STORE_PASSWORD / KEYSTORE_PASSWORD: set" || echo "- STORE_PASSWORD / KEYSTORE_PASSWORD: missing"
           [ -n "$KEY_PASSWORD" ]    && echo "- KEY_PASSWORD: set" || echo "- KEY_PASSWORD: missing"
           [ -n "$KEY_ALIAS" ]       && echo "- KEY_ALIAS: set" || echo "- KEY_ALIAS: missing"
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
+          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "mode=release" >> "$GITHUB_OUTPUT"
-            echo "Detected signing mode: RELEASE (all 4 release keystore secrets present)"
+            echo "Detected signing mode: RELEASE (keystore, password, and alias present)"
           else
             echo "mode=debug" >> "$GITHUB_OUTPUT"
             echo "Detected signing mode: DEBUG (using DEBUG_KEYSTORE_BASE64 secret)"
