@@ -61,6 +61,7 @@ import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.viewmodel.WithdrawalSubmitFeedback
+import kotlin.math.roundToLong
 
 @Composable
 fun WithdrawScreen(
@@ -79,8 +80,8 @@ fun WithdrawScreen(
     var accountNumber by remember { mutableStateOf("") }
     var amountInput by remember { mutableStateOf("") }
 
-    val parsedBdt = amountInput.toDoubleOrNull() ?: 0.0
-    val coinsRequired = (parsedBdt * summary.coinsPerBdt).toLong()
+    val parsedBdt = amountInput.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
+    val coinsRequired = if (parsedBdt > 0.0) (parsedBdt * summary.coinsPerBdt).roundToLong() else 0L
     val digitsOnly = accountNumber.filter { it.isDigit() }
     val validAccount = when (selectedMethod) {
         PaymentMethod.BKASH, PaymentMethod.NAGAD -> digitsOnly.matches(Regex("^01[3-9]\\d{8}$"))
@@ -376,6 +377,20 @@ fun WithdrawScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            if (req.trxId.isNotBlank()) {
+                                Text(
+                                    text = "TrxID: ${req.trxId}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = StatusSuccess
+                                )
+                            }
+                            if (req.adminNote.isNotBlank()) {
+                                Text(
+                                    text = req.adminNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             Spacer(Modifier.height(4.dp))
                             StatusPill(statusKey = req.status)
                         }

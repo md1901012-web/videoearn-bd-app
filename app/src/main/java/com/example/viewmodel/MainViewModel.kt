@@ -41,6 +41,7 @@ import com.example.data.upload.VideoUploadManager
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -94,6 +95,9 @@ class MainViewModel(
     private val _activeUid = MutableStateFlow<String?>(null)
     private val _cloudSyncError = MutableStateFlow<String?>(null)
     val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
+    private var cloudPostsObserverJob: Job? = null
+    private var cloudFollowingObserverJob: Job? = null
+    private val viewedVideoIdsThisSession = mutableSetOf<Long>()
 
     private val _needsProfileSetup = MutableStateFlow(false)
     val needsProfileSetup: StateFlow<Boolean> = _needsProfileSetup.asStateFlow()
@@ -360,8 +364,16 @@ class MainViewModel(
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
 
+    fun retryCloudSync() {
+        val sync = cloudSync ?: return
+        _cloudSyncError.value = null
+        startCloudObservers(sync)
+    }
+
     private fun startCloudObservers(sync: FirebaseCloudSyncRepository) {
-        viewModelScope.launch {
+        cloudPostsObserverJob?.cancel()
+        cloudFollowingObserverJob?.cancel()
+        cloudPostsObserverJob = viewModelScope.launch {
             combine(
                 sync.observePublicPosts(),
                 sync.observeMyPosts()
@@ -381,7 +393,7 @@ class MainViewModel(
                     repository.syncCloudPostsToCache(posts)
                 }
         }
-        viewModelScope.launch {
+        cloudFollowingObserverJob = viewModelScope.launch {
             sync.observeFollowingIds()
                 .catch { error ->
                     val fsErr = extractFirestoreException(error)
@@ -466,6 +478,7 @@ class MainViewModel(
     }
 
     fun recordView(videoId: Long) {
+        if (!viewedVideoIdsThisSession.add(videoId)) return
         viewModelScope.launch {
             repository.registerView(videoId)
             val cloudId = repository.getVideo(videoId)?.let { VideoEarnRepository.extractCloudPostId(it.posterKey) }
@@ -684,6 +697,40 @@ class MainViewModel(
             }
             uploadOutcome
                 .onSuccess { result ->
+                    var resolvedPosterKey = ""
+                    if (result.mode == UploadStorageMode.CLOUDINARY_CLOUD &&
+                        result.mediaUrl.startsWith("https://") &&
+                        cloudSync != null &&
+                        !authUid.isNullOrBlank()
+                    ) {
+                        val profile = userProfile.value
+                        val cloudPublishOutcome = cloudSync.publishCloudPost(
+                            creatorName = profile?.displayName ?: authDisplayName.orEmpty().ifBlank { "Creator BD" },
+                            creatorHandle = profile?.handle ?: buildHandle(authEmail?.takeIf { it.isNotBlank() } ?: authPhoneNumber, uid),
+                            creatorAvatar = profileAvatarUri.value.takeIf { it.startsWith("https://") }.orEmpty(),
+                            title = title,
+                            caption = caption,
+                            category = category,
+                            mediaUrl = result.mediaUrl,
+                            mediaType = result.mediaType.key,
+                            visibility = visibility.key,
+                            moderationStatus = moderation.status.key,
+                            durationSec = result.durationSec,
+                            fileSizeBytes = result.fileSizeBytes
+                        )
+                        val cloudPostId = cloudPublishOutcome.getOrElse { err ->
+                            _cloudSyncError.value = err.localizedMessage ?: "Cloud feed publish failed."
+                            val errMsg = err.localizedMessage?.takeIf { it.isNotBlank() }
+                                ?: "Firestore feed publish failed."
+                            _uploadState.value = VideoUploadState.Error(
+                                code = UploadErrorCode.SERVER_ERROR,
+                                detail = "Uploaded media to Cloudinary, but failed to publish to feed: $errMsg"
+                            )
+                            return@launch
+                        }
+                        resolvedPosterKey = "${VideoEarnRepository.CLOUD_POST_PREFIX}$cloudPostId"
+                    }
+
                     repository.publishVideo(
                         uid = uid,
                         caption = caption,
@@ -695,45 +742,10 @@ class MainViewModel(
                         mediaType = result.mediaType,
                         moderation = moderation,
                         title = title,
-                        category = category
+                        category = category,
+                        posterKey = resolvedPosterKey
                     ).onSuccess { videoId ->
-                        // Publish ONLY real HTTPS cloud media URLs to Firestore for cross-device users
-                        var cloudPublishFailedError: Throwable? = null
-                        if (result.mode == UploadStorageMode.CLOUDINARY_CLOUD &&
-                            result.mediaUrl.startsWith("https://") &&
-                            cloudSync != null &&
-                            !authUid.isNullOrBlank()
-                        ) {
-                            val profile = userProfile.value
-                            cloudSync.publishCloudPost(
-                                creatorName = profile?.displayName ?: authDisplayName.orEmpty().ifBlank { "Creator BD" },
-                                creatorHandle = profile?.handle ?: buildHandle(authEmail?.takeIf { it.isNotBlank() } ?: authPhoneNumber, uid),
-                                creatorAvatar = profileAvatarUri.value.takeIf { it.startsWith("https://") }.orEmpty(),
-                                title = title,
-                                caption = caption,
-                                category = category,
-                                mediaUrl = result.mediaUrl,
-                                mediaType = result.mediaType.key,
-                                visibility = visibility.key,
-                                moderationStatus = moderation.status.key,
-                                durationSec = result.durationSec,
-                                fileSizeBytes = result.fileSizeBytes
-                            ).onSuccess { cloudPostId ->
-                                repository.attachCloudPostId(videoId, cloudPostId)
-                            }.onFailure { err ->
-                                cloudPublishFailedError = err
-                                _cloudSyncError.value = err.localizedMessage ?: "Cloud feed publish failed."
-                            }
-                        }
-
-                        if (cloudPublishFailedError != null) {
-                            val errMsg = cloudPublishFailedError.localizedMessage?.takeIf { it.isNotBlank() }
-                                ?: "Firestore feed publish failed."
-                            _uploadState.value = VideoUploadState.Error(
-                                code = UploadErrorCode.SERVER_ERROR,
-                                detail = "Uploaded media to Cloudinary, but failed to publish to feed: $errMsg"
-                            )
-                        } else if (moderation.status == ModerationStatus.PENDING_REVIEW) {
+                        if (moderation.status == ModerationStatus.PENDING_REVIEW) {
                             _uploadState.value = VideoUploadState.SentForReview(
                                 videoId = videoId,
                                 category = moderation.category,
@@ -1027,12 +1039,34 @@ class MainViewModel(
     }
 
     // Admin actions
-    fun adminApproveWithdrawal(id: Long) {
-        viewModelScope.launch { repository.adminReviewWithdrawal(id, true, "") }
+    fun adminApproveWithdrawal(id: Long, trxId: String, note: String = "") {
+        viewModelScope.launch {
+            repository.adminReviewWithdrawal(id, true, note, trxId)
+                .onSuccess {
+                    emitToast(
+                        if (language.value == AppLanguage.BENGALI) "TrxID (${trxId.trim().uppercase()}) যাচাইসহ উত্তোলন অনুমোদিত হয়েছে!"
+                        else "Withdrawal approved with TrxID ${trxId.trim().uppercase()}."
+                    )
+                }
+                .onFailure { err ->
+                    emitToast(err.localizedMessage ?: "Failed to approve withdrawal.")
+                }
+        }
     }
 
-    fun adminRejectWithdrawal(id: Long) {
-        viewModelScope.launch { repository.adminReviewWithdrawal(id, false, "") }
+    fun adminRejectWithdrawal(id: Long, note: String = "") {
+        viewModelScope.launch {
+            repository.adminReviewWithdrawal(id, false, note, "")
+                .onSuccess {
+                    emitToast(
+                        if (language.value == AppLanguage.BENGALI) "উত্তোলন বাতিল করে কয়েন ফেরত দেওয়া হয়েছে।"
+                        else "Withdrawal rejected and coins refunded."
+                    )
+                }
+                .onFailure { err ->
+                    emitToast(err.localizedMessage ?: "Failed to reject withdrawal.")
+                }
+        }
     }
 
     fun adminToggleVideoReward(videoId: Long) {

@@ -308,6 +308,7 @@ private fun VideoEarnRoot(
     val pickedUploadVideoUri by vm.pickedUploadVideoUri.collectAsStateWithLifecycle()
     val pickedMediaType by vm.pickedMediaType.collectAsStateWithLifecycle()
     val uploadState by vm.uploadState.collectAsStateWithLifecycle()
+    val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
 
     val strings = remember(language) { stringsFor(language) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -379,8 +380,8 @@ private fun VideoEarnRoot(
                             fraudLogs = fraudLogs,
                             config = rewardConfig,
                             onBack = { vm.closeOverlay() },
-                            onApproveWithdrawal = { vm.adminApproveWithdrawal(it) },
-                            onRejectWithdrawal = { vm.adminRejectWithdrawal(it) },
+                            onApproveWithdrawal = { id, trxId, note -> vm.adminApproveWithdrawal(id, trxId, note) },
+                            onRejectWithdrawal = { id, note -> vm.adminRejectWithdrawal(id, note) },
                             onToggleVideoReward = { vm.adminToggleVideoReward(it) },
                             onToggleVideoVisibility = { vm.adminToggleVideoVisibility(it) },
                             onDeleteVideo = { vm.adminDeleteVideo(it) },
@@ -413,7 +414,9 @@ private fun VideoEarnRoot(
                                     onToggleLanguage = { vm.toggleLanguage() },
                                     onOpenWallet = { vm.selectTab(AppTab.Wallet) },
                                     currentUserId = vm.authUid,
-                                    followedCloudIds = followedCloudIds
+                                    followedCloudIds = followedCloudIds,
+                                    cloudSyncError = cloudSyncError,
+                                    onRetryCloudSync = { vm.retryCloudSync() }
                                 )
                                 is AppTab.Wallet -> WalletScreen(
                                     summary = walletSummary,

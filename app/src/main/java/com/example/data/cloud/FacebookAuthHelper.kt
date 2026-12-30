@@ -132,7 +132,7 @@ object FacebookAuthHelper {
                 message = "FACEBOOK_APP_ID / FACEBOOK_CLIENT_TOKEN not set in Secrets (KeyHash=$keyHash)"
             )
             onAuthError(
-                "Facebook Login এখনো সক্রিয় হয়নি কারণ Meta App ID ও Client Token এই বিল্ডে সেট করা নেই। Meta Developer Console থেকে App ID ও Client Token নিয়ে AI Studio/GitHub Secrets-এ FACEBOOK_APP_ID এবং FACEBOOK_CLIENT_TOKEN যোগ করে নতুন APK বিল্ড করুন। Key Hash: $keyHash"
+                "Meta Facebook Android SDK এখনো সক্রিয় হয়নি কারণ Meta App ID ও Client Token এই বিল্ডে সেট করা নেই। Meta Developer Console থেকে App ID ও Client Token নিয়ে AI Studio/GitHub Secrets-এ FACEBOOK_APP_ID এবং FACEBOOK_CLIENT_TOKEN যোগ করে নতুন APK বিল্ড করুন। Key Hash: $keyHash"
             )
             return
         }

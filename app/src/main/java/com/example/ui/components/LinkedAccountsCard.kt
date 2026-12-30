@@ -391,11 +391,17 @@ private fun LinkPhoneOtpDialog(
                             "Enter your Bangladesh (+880) mobile number to receive a 6-digit SMS OTP.",
                         style = MaterialTheme.typography.bodySmall
                     )
+                    val showBdLinkPrefix = !phoneInput.trimStart().startsWith("+") &&
+                        !phoneInput.trimStart().startsWith("880")
                     OutlinedTextField(
                         value = phoneInput,
-                        onValueChange = { if (it.length <= 16) phoneInput = it },
-                        label = { Text(if (isBengali) "যেমন 017XXXXXXXX" else "e.g. 017XXXXXXXX") },
-                        prefix = { Text("+880 ", fontWeight = FontWeight.Bold) },
+                        onValueChange = { if (it.length <= 24) phoneInput = it },
+                        label = { Text(if (isBengali) "যেমন 017XXXXXXXX বা +880..." else "e.g. 017XXXXXXXX or +880...") },
+                        prefix = if (showBdLinkPrefix) {
+                            { Text("+880 ", fontWeight = FontWeight.Bold) }
+                        } else {
+                            null
+                        },
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                         modifier = Modifier
@@ -496,6 +502,7 @@ private fun LinkPhoneOtpDialog(
                             scope = scope,
                             onCodeSent = { id, token ->
                                 busy = false
+                                otpInput = ""
                                 verificationId = id
                                 resendToken = token
                                 otpSent = true

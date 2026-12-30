@@ -30,6 +30,14 @@ data class AuthDiagnosticEvent(
     }
 }
 
+enum class PhoneAuthDiagnosticStatus {
+    READY_UNVERIFIED,
+    VERIFIED_ACTIVE,
+    BILLING_TEST_NUMBER_ONLY,
+    DISABLED_IN_CONSOLE,
+    FIREBASE_UNINITIALIZED
+}
+
 data class AuthDiagnosticsSnapshot(
     val packageName: String,
     val versionName: String,
@@ -49,6 +57,8 @@ data class AuthDiagnosticsSnapshot(
     val facebookConfigured: Boolean,
     val facebookAppIdPreview: String,
     val metaKeyHash: String,
+    val phoneAuthStatus: PhoneAuthDiagnosticStatus,
+    val phoneAuthLabel: String,
     val signedInLabel: String,
     val recentEvents: List<AuthDiagnosticEvent>
 ) {
@@ -67,6 +77,7 @@ data class AuthDiagnosticsSnapshot(
         appendLine("Credential Manager: ${if (credentialManagerOk) "Available" else "Unavailable"}")
         appendLine("Facebook SDK: ${if (facebookConfigured) "Configured ($facebookAppIdPreview)" else "NOT CONFIGURED (set FACEBOOK_APP_ID & FACEBOOK_CLIENT_TOKEN)"}")
         appendLine("Meta Key Hash: $metaKeyHash")
+        appendLine("Phone Auth (OTP / Test Number): $phoneAuthLabel")
         appendLine("Current Auth User: $signedInLabel")
         if (recentEvents.isNotEmpty()) {
             appendLine("--- Recent Auth Events ---")
@@ -80,6 +91,23 @@ data class AuthDiagnosticsSnapshot(
 }
 
 object AuthDiagnostics {
+    const val DEBUG_SHA1 = "9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02"
+    const val DEBUG_SHA256 = "16:7E:76:B3:8B:14:73:47:7E:0E:F7:E8:40:C6:63:5E:5A:A4:CB:67:A4:B1:11:E5:20:36:F4:70:F3:3A:2C:5C"
+    const val RELEASE_SHA1 = "43:DC:A4:1E:B2:B2:53:AE:89:02:BB:43:5A:48:F8:38:F8:F4:2B:47"
+    const val RELEASE_SHA256 = "96:4D:35:E1:92:DF:AC:FA:72:FE:5E:24:9C:24:0E:65:4F:2E:75:A7:44:A2:35:66:82:13:D0:6B:43:E3:6C:54"
+
+    fun isKnownApkSha1(sha1: String): Boolean =
+        sha1.equals(RELEASE_SHA1, ignoreCase = true) || sha1.equals(DEBUG_SHA1, ignoreCase = true)
+
+    fun isKnownApkSha256(sha256: String): Boolean =
+        sha256.equals(RELEASE_SHA256, ignoreCase = true) || sha256.equals(DEBUG_SHA256, ignoreCase = true)
+
+    fun classifySignerLabel(sha1: String): String = when {
+        sha1.equals(RELEASE_SHA1, ignoreCase = true) -> "Release Certificate"
+        sha1.equals(DEBUG_SHA1, ignoreCase = true) -> "Debug Certificate"
+        else -> "Unrecognized Certificate"
+    }
+
     private const val MAX_EVENTS = 10
     private val lock = Any()
     private val events = ArrayDeque<AuthDiagnosticEvent>()
@@ -105,6 +133,55 @@ object AuthDiagnostics {
                 events.removeLast()
             }
         }
+    }
+
+    fun clearEventsForTesting() {
+        synchronized(lock) {
+            events.clear()
+        }
+    }
+
+    fun evaluatePhoneAuthStatus(
+        firebaseInitialized: Boolean,
+        projectId: String,
+        recentEvents: List<AuthDiagnosticEvent>? = null
+    ): Pair<PhoneAuthDiagnosticStatus, String> {
+        if (!firebaseInitialized) {
+            return PhoneAuthDiagnosticStatus.FIREBASE_UNINITIALIZED to
+                "Firebase not initialized (google-services.json missing)"
+        }
+        val phoneEvents = (recentEvents ?: synchronized(lock) { events.toList() })
+            .filter { it.provider.equals("PHONE", ignoreCase = true) }
+
+        val latestPhoneEvent = phoneEvents.firstOrNull()
+        if (latestPhoneEvent != null) {
+            val errCode = latestPhoneEvent.errorCode.orEmpty()
+            val errMsg = latestPhoneEvent.message
+            when {
+                !latestPhoneEvent.success && (
+                    errCode.equals("ERROR_OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+                        errMsg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+                        errMsg.contains("not allowed", ignoreCase = true)
+                    ) -> {
+                    return PhoneAuthDiagnosticStatus.DISABLED_IN_CONSOLE to
+                        "Disabled in Firebase Console (Enable Authentication -> Sign-in method -> Phone)"
+                }
+                !latestPhoneEvent.success && (
+                    errCode.equals("ERROR_BILLING_NOT_ENABLED", ignoreCase = true) ||
+                        errMsg.contains("BILLING_NOT_ENABLED", ignoreCase = true)
+                    ) -> {
+                    return PhoneAuthDiagnosticStatus.BILLING_TEST_NUMBER_ONLY to
+                        "Enabled in Console (Spark Plan: use Console Test Number & 6-digit Test Code)"
+                }
+                latestPhoneEvent.success -> {
+                    return PhoneAuthDiagnosticStatus.VERIFIED_ACTIVE to
+                        "Active & Verified (OTP / Test Number accepted by Firebase)"
+                }
+            }
+        }
+
+        return PhoneAuthDiagnosticStatus.READY_UNVERIFIED to
+            "Connected to $projectId (Console-enabled & Test Numbers supported; verified on OTP send)"
     }
 
     fun shortLine(context: Context): String {
@@ -177,6 +254,11 @@ object AuthDiagnostics {
         val fbConfigured = FacebookAuthHelper.isConfigured()
         val fbAppIdPreview = FacebookAuthHelper.maskedAppIdPreview()
         val metaKeyHash = FacebookAuthHelper.computeAndroidKeyHash(appCtx)
+        val (phoneStatus, phoneLabel) = evaluatePhoneAuthStatus(
+            firebaseInitialized = firebaseReady,
+            projectId = projectId,
+            recentEvents = recent
+        )
 
         return AuthDiagnosticsSnapshot(
             packageName = pkg,
@@ -197,6 +279,8 @@ object AuthDiagnostics {
             facebookConfigured = fbConfigured,
             facebookAppIdPreview = fbAppIdPreview,
             metaKeyHash = metaKeyHash,
+            phoneAuthStatus = phoneStatus,
+            phoneAuthLabel = phoneLabel,
             signedInLabel = signedInLabel,
             recentEvents = recent
         )

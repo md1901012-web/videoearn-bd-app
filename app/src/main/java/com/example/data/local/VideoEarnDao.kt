@@ -61,6 +61,9 @@ interface VideoEarnDao {
     @Query("SELECT * FROM video_posts WHERE posterKey = :posterKey LIMIT 1")
     suspend fun getVideoByPosterKey(posterKey: String): VideoPostEntity?
 
+    @Query("SELECT * FROM video_posts WHERE videoUri = :videoUri ORDER BY id DESC LIMIT 1")
+    suspend fun getVideoByUri(videoUri: String): VideoPostEntity?
+
     @Query("SELECT * FROM video_posts WHERE posterKey LIKE 'cloud:%'")
     suspend fun getCloudCachedVideos(): List<VideoPostEntity>
 
@@ -117,6 +120,9 @@ interface VideoEarnDao {
 
     @Query("SELECT * FROM withdrawal_requests WHERE id = :id LIMIT 1")
     suspend fun getWithdrawal(id: Long): WithdrawalRequestEntity?
+
+    @Query("SELECT COUNT(*) FROM withdrawal_requests WHERE trxId = :trxId AND status = 'APPROVED'")
+    suspend fun countApprovedByTrxId(trxId: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertWithdrawal(req: WithdrawalRequestEntity): Long

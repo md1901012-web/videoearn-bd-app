@@ -70,10 +70,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.data.cloud.AuthDiagnostics
 import com.example.data.cloud.AuthMode
 import com.example.data.cloud.AuthProviderKind
 import com.example.data.cloud.AuthValidation
 import com.example.data.cloud.FacebookAuthHelper
+import com.example.data.cloud.PhoneAuthDiagnosticStatus
 import com.example.data.cloud.attemptAutoGoogleSignIn
 import com.example.data.cloud.signInWithFacebookOAuth
 import com.example.data.cloud.signInWithGoogleCredentialManager
@@ -543,15 +545,31 @@ fun AuthScreen(
                                     }
                                 )
 
-                                // 2. Mobile Number OTP (REAL Firebase Phone Auth)
+                                // 2. Mobile Number OTP (REAL Firebase Phone Auth & Console Test Numbers)
+                                val (phoneDiagStatus, _) = remember(isFirebaseConfigured, loadingProvider, errorMessage) {
+                                    AuthDiagnostics.evaluatePhoneAuthStatus(
+                                        firebaseInitialized = isFirebaseConfigured,
+                                        projectId = "gen-lang-client-0692126933"
+                                    )
+                                }
                                 ProviderActionButton(
                                     title = if (isBengali) {
                                         if (authMode == AuthMode.LOGIN) "মোবাইল নম্বর (OTP) লগইন" else "মোবাইল নম্বর দিয়ে অ্যাকাউন্ট"
                                     } else {
                                         if (authMode == AuthMode.LOGIN) "Continue with Phone (OTP)" else "Sign up with Phone (OTP)"
                                     },
-                                    badgeText = "SMS OTP",
-                                    badgeColor = GoldSecondaryDark,
+                                    badgeText = when (phoneDiagStatus) {
+                                        PhoneAuthDiagnosticStatus.DISABLED_IN_CONSOLE ->
+                                            if (isBengali) "Console বন্ধ" else "Disabled"
+                                        PhoneAuthDiagnosticStatus.FIREBASE_UNINITIALIZED ->
+                                            if (isBengali) "কনফিগ নেই" else "Missing"
+                                        else -> "OTP / Test"
+                                    },
+                                    badgeColor = when (phoneDiagStatus) {
+                                        PhoneAuthDiagnosticStatus.DISABLED_IN_CONSOLE,
+                                        PhoneAuthDiagnosticStatus.FIREBASE_UNINITIALIZED -> StatusDanger
+                                        else -> StatusSuccess
+                                    },
                                     containerColor = Color(0xFF1A252E),
                                     contentColor = Color.White,
                                     icon = Icons.Filled.PhoneAndroid,
@@ -642,18 +660,24 @@ fun AuthScreen(
                                 }
                                 Text(
                                     text = if (isBengali)
-                                        "আপনার বাংলাদেশী মোবাইল নম্বর লিখুন। SMS-এ ৬ সংখ্যার আসল OTP কোড পাঠানো হবে।"
+                                        "আপনার মোবাইল নম্বর (যেমন 017XXXXXXXX) অথবা Firebase Console-এ যুক্ত Test Number (+880... বা +1...) লিখুন।"
                                     else
-                                        "Enter your Bangladesh mobile number. A real 6-digit SMS OTP will be sent via Firebase Auth.",
+                                        "Enter your mobile number (e.g. 017XXXXXXXX) or a Firebase Console Test Number (+880... or +1...).",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = Color.White.copy(alpha = 0.72f)
                                 )
 
+                                val showBdPrefix = !phoneInput.trimStart().startsWith("+") &&
+                                    !phoneInput.trimStart().startsWith("880")
                                 OutlinedTextField(
                                     value = phoneInput,
-                                    onValueChange = { if (it.length <= 16) phoneInput = it },
-                                    label = { Text(if (isBengali) "মোবাইল নম্বর (যেমন 017XXXXXXXX)" else "Phone number (e.g. 017XXXXXXXX)") },
-                                    prefix = { Text("🇧🇩 +880 ", color = EmeraldPrimaryDark, fontWeight = FontWeight.Bold) },
+                                    onValueChange = { if (it.length <= 24) phoneInput = it },
+                                    label = { Text(if (isBengali) "মোবাইল বা Test নম্বর (017... / +880...)" else "Phone or Test number (017... / +880...)") },
+                                    prefix = if (showBdPrefix) {
+                                        { Text("🇧🇩 +880 ", color = EmeraldPrimaryDark, fontWeight = FontWeight.Bold) }
+                                    } else {
+                                        null
+                                    },
                                     singleLine = true,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                                     colors = authTextFieldColors(),
@@ -678,11 +702,12 @@ fun AuthScreen(
                                             scope = scope,
                                             onCodeSent = { verificationId, token ->
                                                 loadingProvider = null
+                                                otpInput = ""
                                                 resendCooldownSec = 60
                                                 infoMessage = if (isBengali)
-                                                    "$normalized নম্বরে OTP পাঠানো হয়েছে।"
+                                                    "$normalized নম্বরে OTP সেশন প্রস্তুত। SMS বা Console-এর ৬ সংখ্যার Test Code দিন।"
                                                 else
-                                                    "OTP sent to $normalized."
+                                                    "OTP ready for $normalized. Enter the 6-digit SMS or Test Code."
                                                 step = AuthStep.OtpVerify(normalized, verificationId, token)
                                             },
                                             onAutoVerifiedSuccess = { isNew ->
@@ -893,22 +918,22 @@ fun AuthScreen(
                         modifier = Modifier.size(18.dp)
                     )
                     val isFbConfiguredFooter = remember { FacebookAuthHelper.isConfigured() }
+                    val (footerPhoneStatus, _) = remember(isFirebaseConfigured, loadingProvider, errorMessage) {
+                        AuthDiagnostics.evaluatePhoneAuthStatus(
+                            firebaseInitialized = isFirebaseConfigured,
+                            projectId = "gen-lang-client-0692126933"
+                        )
+                    }
                     Text(
-                        text = if (isBengali) {
-                            if (isFbConfiguredFooter) {
-                                "নিরাপদ Firebase Auth • কোনো Demo/ভুয়া লগইন নেই। Google, Phone OTP ও Facebook চালু করতে Console provider সক্রিয় রাখুন।"
-                            } else {
-                                "নিরাপদ Firebase Auth • কোনো Demo/ভুয়া লগইন নেই। Google ও Phone OTP কোড প্রস্তুত (Phone Console-এ Enable করুন)। Facebook-এর জন্য Meta App ID/Client Token বাকি।"
-                            }
-                        } else {
-                            if (isFbConfiguredFooter) {
-                                "Secured by Firebase Auth. No fake/demo login. Keep Google, Phone, and Facebook enabled in Firebase Console."
-                            } else {
-                                "Secured by Firebase Auth. No fake/demo login. Google & Phone OTP code ready (enable Phone in Console). Facebook needs Meta App ID/Client Token."
-                            }
-                        },
+                        text = buildAuthFooterStatusText(
+                            isBengali = isBengali,
+                            isFirebaseConfigured = isFirebaseConfigured,
+                            isFacebookConfigured = isFbConfiguredFooter,
+                            phoneStatus = footerPhoneStatus
+                        ),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.7f)
+                        color = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.testTag("auth_footer_status_text")
                     )
                 }
             }
@@ -1054,3 +1079,45 @@ private fun authTextFieldColors() = OutlinedTextFieldDefaults.colors(
     unfocusedLabelColor = Color.White.copy(alpha = 0.65f),
     cursorColor = EmeraldPrimaryDark
 )
+
+internal fun buildAuthFooterStatusText(
+    isBengali: Boolean,
+    isFirebaseConfigured: Boolean,
+    isFacebookConfigured: Boolean,
+    phoneStatus: PhoneAuthDiagnosticStatus
+): String {
+    if (!isFirebaseConfigured) {
+        return if (isBengali) {
+            "Firebase কনফিগারেশন (google-services.json) অনুপস্থিত। লগইন চালু করতে সঠিক JSON যুক্ত করুন।"
+        } else {
+            "Firebase config (google-services.json) missing. Add valid config to enable sign-in."
+        }
+    }
+    val phonePart = when (phoneStatus) {
+        PhoneAuthDiagnosticStatus.DISABLED_IN_CONSOLE -> if (isBengali) {
+            "Google সক্রিয়; Phone OTP Console-এ Enable করুন।"
+        } else {
+            "Google active; enable Phone OTP in Firebase Console."
+        }
+        PhoneAuthDiagnosticStatus.BILLING_TEST_NUMBER_ONLY -> if (isBengali) {
+            "Google ও Phone OTP (Console Test Number সহ) সক্রিয়।"
+        } else {
+            "Google & Phone OTP active (use Console Test Number on Spark plan)."
+        }
+        else -> if (isBengali) {
+            "Google ও Phone OTP (Test Number সহ) সক্রিয়।"
+        } else {
+            "Google & Phone OTP (including Test Numbers) active."
+        }
+    }
+    val fbPart = if (isFacebookConfigured) {
+        if (isBengali) "Facebook OAuth যুক্ত।" else "Facebook OAuth configured."
+    } else {
+        if (isBengali) "Facebook-এর জন্য Meta App ID/Client Token বাকি।" else "Facebook needs Meta App ID/Client Token."
+    }
+    return if (isBengali) {
+        "নিরাপদ Firebase Auth • কোনো Demo/ভুয়া লগইন নেই। $phonePart $fbPart"
+    } else {
+        "Secured by Firebase Auth. No fake/demo login. $phonePart $fbPart"
+    }
+}

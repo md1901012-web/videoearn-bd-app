@@ -114,6 +114,8 @@ fun FeedScreen(
     onOpenWallet: () -> Unit,
     currentUserId: String? = null,
     followedCloudIds: Set<String> = emptySet(),
+    cloudSyncError: String? = null,
+    onRetryCloudSync: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -187,59 +189,103 @@ fun FeedScreen(
         }
 
         // Top Floating Header Bar
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.statusBars)
                 .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // For You / Following Toggle
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                FeedTabText(
-                    text = strings.forYou,
-                    selected = !showFollowingOnly,
-                    onClick = { showFollowingOnly = false }
-                )
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(14.dp)
-                        .background(Color.White.copy(alpha = 0.35f))
-                )
-                FeedTabText(
-                    text = strings.following,
-                    selected = showFollowingOnly,
-                    onClick = { showFollowingOnly = true }
-                )
+                // For You / Following Toggle
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    FeedTabText(
+                        text = strings.forYou,
+                        selected = !showFollowingOnly,
+                        onClick = { showFollowingOnly = false }
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(Color.White.copy(alpha = 0.35f))
+                    )
+                    FeedTabText(
+                        text = strings.following,
+                        selected = showFollowingOnly,
+                        onClick = { showFollowingOnly = true }
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    CoinPill(
+                        coins = totalCoins,
+                        darkOverlay = true,
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clickable { onOpenWallet() }
+                            .testTag("feed_coin_pill")
+                    )
+                    IconButton(
+                        onClick = onToggleLanguage,
+                        modifier = Modifier.testTag("feed_language_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Translate,
+                            contentDescription = "Switch Language",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
             }
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CoinPill(
-                    coins = totalCoins,
-                    darkOverlay = true,
+            if (!cloudSyncError.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFF2B1215).copy(alpha = 0.92f),
                     modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clickable { onOpenWallet() }
-                        .testTag("feed_coin_pill")
-                )
-                IconButton(
-                    onClick = onToggleLanguage,
-                    modifier = Modifier.testTag("feed_language_toggle")
+                        .fillMaxWidth()
+                        .testTag("feed_cloud_error_banner")
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Translate,
-                        contentDescription = "Switch Language",
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = cloudSyncError,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color(0xFFFFB4AB),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        androidx.compose.material3.TextButton(
+                            onClick = onRetryCloudSync,
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("feed_cloud_retry_button")
+                        ) {
+                            Text(
+                                text = "Retry",
+                                color = EmeraldPrimaryDark,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -307,16 +353,20 @@ private fun FeedVideoPage(
     val strings = LocalAppStrings.current
     var isPlaying by remember(video.id) { mutableStateOf(true) }
     var watchedSeconds by remember(video.id) { mutableIntStateOf(0) }
+    var hasRegisteredView by remember(video.id) { mutableStateOf(false) }
     var claimedThisSession by remember(video.id, alreadyRewarded) { mutableStateOf(alreadyRewarded) }
 
-    LaunchedEffect(isActivePage) {
+    LaunchedEffect(video.id, isActivePage) {
         if (isActivePage) {
             isPlaying = true
-            onRegisterView()
+            if (!hasRegisteredView) {
+                hasRegisteredView = true
+                onRegisterView()
+            }
         }
     }
 
-    LaunchedEffect(isActivePage, isPlaying, claimedThisSession, video.isEligibleForReward) {
+    LaunchedEffect(video.id, requiredWatchSec, isActivePage, isPlaying, claimedThisSession, video.isEligibleForReward) {
         if (!isActivePage || !isPlaying || claimedThisSession || !video.isEligibleForReward) return@LaunchedEffect
         while (watchedSeconds < requiredWatchSec) {
             delay(1000L)

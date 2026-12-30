@@ -108,6 +108,7 @@ data class WithdrawalRequestEntity(
     val bdtAmount: Double,
     val status: String,
     val adminNote: String = "",
+    val trxId: String = "",
     val referenceId: String,
     val verificationMode: String = "LOCAL_QUEUE",
     val createdAt: Long = System.currentTimeMillis(),

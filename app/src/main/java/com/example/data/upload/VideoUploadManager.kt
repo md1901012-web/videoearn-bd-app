@@ -72,11 +72,17 @@ class VideoUploadException(
 class VideoUploadManager(
     private val context: Context,
     private val cloudNameOverride: String? = null,
-    private val uploadPresetOverride: String? = null
+    private val uploadPresetOverride: String? = null,
+    private val cloudinaryBaseUrlOverride: String = DEFAULT_CLOUDINARY_BASE_URL
 ) {
 
-    private val cloudName: String = (cloudNameOverride ?: BuildConfig.CLOUDINARY_CLOUD_NAME).trim()
-    private val uploadPreset: String = (uploadPresetOverride ?: BuildConfig.CLOUDINARY_UPLOAD_PRESET).trim()
+    private val cloudName: String = (cloudNameOverride ?: BuildConfig.CLOUDINARY_CLOUD_NAME)
+        .trim()
+        .trim('"', '\'')
+    private val uploadPreset: String = (uploadPresetOverride ?: BuildConfig.CLOUDINARY_UPLOAD_PRESET)
+        .trim()
+        .trim('"', '\'')
+    private val cloudinaryBaseUrl: String = cloudinaryBaseUrlOverride.trim().trimEnd('/')
 
     val isCloudinaryConfigured: Boolean
         get() = cloudName.isNotBlank() && uploadPreset.isNotBlank()
@@ -92,7 +98,7 @@ class VideoUploadManager(
         OkHttpClient.Builder()
             .connectTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(180, TimeUnit.SECONDS)
-            .readTimeout(60, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
             .build()
     }
 
@@ -204,10 +210,17 @@ class VideoUploadManager(
         fallbackDurationSec: Int,
         onProgress: (Float, Long, Long, UploadStorageMode, MediaType) -> Unit
     ): VideoUploadResult {
+        if (cloudName.any { it.isWhitespace() || it == '/' } || cloudName.contains("cloudinary.com", ignoreCase = true)) {
+            throw VideoUploadException(
+                code = UploadErrorCode.CLOUDINARY_CONFIG_INVALID,
+                detail = "CLOUDINARY_CLOUD_NAME সঠিক নয় ('$cloudName')। শুধু Cloud Name দিন, সম্পূর্ণ URL নয়।"
+            )
+        }
         val resourceSegment = if (inspection.mediaType == MediaType.IMAGE) "image" else "video"
-        val endpoint = "https://api.cloudinary.com/v1_1/$cloudName/$resourceSegment/upload"
+        val endpoint = "$cloudinaryBaseUrl/v1_1/$cloudName/$resourceSegment/upload"
         val maxBytes = if (inspection.mediaType == MediaType.IMAGE) MAX_IMAGE_SIZE_BYTES else MAX_VIDEO_SIZE_BYTES
         val mediaTypeObj = inspection.mimeType.toMediaTypeOrNull()
+        val safeUploadFileName = fileName.replace(Regex("[\\r\\n\"]"), "_").ifBlank { "media_upload" }
 
         var actualBytesSent = 0L
         val countingFileBody = object : RequestBody() {
@@ -250,7 +263,7 @@ class VideoUploadManager(
         val multipartBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
             .addFormDataPart("upload_preset", uploadPreset)
-            .addFormDataPart("file", fileName, countingFileBody)
+            .addFormDataPart("file", safeUploadFileName, countingFileBody)
             .build()
 
         val request = Request.Builder()
@@ -271,9 +284,18 @@ class VideoUploadManager(
                     413 -> UploadErrorCode.FILE_TOO_LARGE
                     else -> UploadErrorCode.SERVER_ERROR
                 }
+                val detailMsg = when {
+                    apiMsg.contains("whitelisted for unsigned", ignoreCase = true) ||
+                        apiMsg.contains("unsigned", ignoreCase = true) ->
+                        "HTTP ${response.code}: Cloudinary-তে '$uploadPreset' preset-টির Signing Mode 'Unsigned' করা নেই। Dashboard → Settings → Upload → Upload presets থেকে Signing Mode = Unsigned করে Save করুন। ($apiMsg)"
+                    apiMsg.contains("upload preset not found", ignoreCase = true) ->
+                        "HTTP ${response.code}: '$uploadPreset' নামের কোনো Upload Preset Cloudinary-তে পাওয়া যায়নি। ($apiMsg)"
+                    apiMsg.isNotBlank() -> "HTTP ${response.code}: $apiMsg"
+                    else -> "HTTP ${response.code}"
+                }
                 throw VideoUploadException(
                     code = code,
-                    detail = if (apiMsg.isNotBlank()) "HTTP ${response.code}: $apiMsg" else "HTTP ${response.code}"
+                    detail = detailMsg
                 )
             }
 
@@ -425,6 +447,7 @@ class VideoUploadManager(
     }
 
     companion object {
+        const val DEFAULT_CLOUDINARY_BASE_URL = "https://api.cloudinary.com"
         const val MAX_IMAGE_SIZE_BYTES = 15L * 1024L * 1024L // 15 MB
         const val MAX_VIDEO_SIZE_BYTES = 100L * 1024L * 1024L // 100 MB
         private const val UPLOAD_DIR_NAME = "uploaded_media"

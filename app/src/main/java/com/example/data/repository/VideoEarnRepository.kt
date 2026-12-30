@@ -37,9 +37,12 @@ import com.example.data.remote.VerifyRewardPayload
 import com.example.data.security.FraudProtectionEngine
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToLong
 
 class VideoEarnRepository(
     private val dao: VideoEarnDao,
@@ -48,6 +51,7 @@ class VideoEarnRepository(
     val backendClient: RewardBackendClient,
     val moderationEngine: ContentModerationEngine = ContentModerationEngine()
 ) {
+    private val walletMutex = Mutex()
     val backendSyncMode: BackendSyncMode get() = backendClient.syncMode
 
     suspend fun ensureSeeded(): String {
@@ -255,8 +259,14 @@ class VideoEarnRepository(
 
     suspend fun attachCloudPostId(videoId: Long, cloudPostId: String) {
         if (cloudPostId.isBlank()) return
+        val key = "$CLOUD_POST_PREFIX$cloudPostId"
+        val existingByKey = dao.getVideoByPosterKey(key)
         val video = dao.getVideo(videoId) ?: return
-        dao.updateVideo(video.copy(posterKey = "$CLOUD_POST_PREFIX$cloudPostId"))
+        if (existingByKey != null && existingByKey.id != video.id) {
+            dao.deleteVideoById(video.id)
+            return
+        }
+        dao.updateVideo(video.copy(posterKey = key))
     }
 
     suspend fun deleteOwnVideo(uid: String, videoId: Long): Result<String?> {
@@ -278,6 +288,7 @@ class VideoEarnRepository(
             val key = "$CLOUD_POST_PREFIX${post.id}"
             seenKeys += key
             val existing = dao.getVideoByPosterKey(key)
+                ?: dao.getVideoByUri(post.mediaUrl)?.takeIf { it.posterKey.isBlank() || it.posterKey == key }
             val createdMs = post.createdAt?.toDate()?.time ?: existing?.createdAt ?: System.currentTimeMillis()
             val isPublicApproved = post.visibility == VideoVisibility.PUBLIC.key &&
                 post.status == VideoStatus.ACTIVE.key &&
@@ -497,7 +508,8 @@ class VideoEarnRepository(
         mediaType: MediaType = MediaType.VIDEO,
         moderation: ModerationResult = ModerationResult(ModerationStatus.APPROVED),
         title: String = "",
-        category: String = "General"
+        category: String = "General",
+        posterKey: String = ""
     ): Result<Long> {
         val cleanMediaUrl = mediaUrl.trim()
         if (cleanMediaUrl.isBlank()) {
@@ -507,6 +519,12 @@ class VideoEarnRepository(
         val effectiveStatus = getEffectiveAccountStatus(uid)
         if (effectiveStatus != AccountStatus.ACTIVE) {
             return Result.failure(IllegalStateException("Account is currently restricted from posting."))
+        }
+        if (posterKey.isNotBlank()) {
+            val alreadySynced = dao.getVideoByPosterKey(posterKey)
+            if (alreadySynced != null) {
+                return Result.success(alreadySynced.id)
+            }
         }
         val config = dao.getRewardConfig() ?: RewardConfigEntity()
         val cleanTitle = title.trim().take(100)
@@ -530,7 +548,7 @@ class VideoEarnRepository(
                 category = cleanCategory,
                 durationSec = durationSec.coerceAtLeast(0),
                 videoUri = cleanMediaUrl,
-                posterKey = "",
+                posterKey = posterKey,
                 likesCount = 0,
                 commentsCount = 0,
                 sharesCount = 0,
@@ -613,284 +631,308 @@ class VideoEarnRepository(
         return Result.success(Unit)
     }
 
-    suspend fun claimVideoReward(uid: String, videoId: Long, watchedSeconds: Int): RewardClaimOutcome {
-        val user = dao.getUser(uid) ?: return RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
-        if (user.isSuspended) {
-            return RewardClaimOutcome(false, 0, "Account suspended by admin.", "অ্যাডমিন দ্বারা অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
-        }
-        val video = dao.getVideo(videoId) ?: return RewardClaimOutcome(false, 0, "Video not found.", "ভিডিও পাওয়া যায়নি।")
-        if (!video.isEligibleForReward ||
-            video.status != VideoStatus.ACTIVE.key ||
-            video.visibility != VideoVisibility.PUBLIC.key ||
-            video.moderationStatus != ModerationStatus.APPROVED.key
-        ) {
-            return RewardClaimOutcome(false, 0, "Video is not eligible for coins.", "এই ভিডিওটি কয়েন রিওয়ার্ডের জন্য প্রযোজ্য নয়।")
-        }
+    suspend fun claimVideoReward(uid: String, videoId: Long, watchedSeconds: Int): RewardClaimOutcome =
+        walletMutex.withLock {
+            val effectiveStatus = getEffectiveAccountStatus(uid)
+            val user = dao.getUser(uid) ?: return@withLock RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
+            if (effectiveStatus != AccountStatus.ACTIVE) {
+                return@withLock RewardClaimOutcome(
+                    false,
+                    0,
+                    "Account restricted (${effectiveStatus.key}).",
+                    "আপনার অ্যাকাউন্ট বর্তমানে স্থগিত (${effectiveStatus.key})।",
+                    true
+                )
+            }
+            val video = dao.getVideo(videoId) ?: return@withLock RewardClaimOutcome(false, 0, "Video not found.", "ভিডিও পাওয়া যায়নি।")
+            if (!video.isEligibleForReward ||
+                video.status != VideoStatus.ACTIVE.key ||
+                video.visibility != VideoVisibility.PUBLIC.key ||
+                video.moderationStatus != ModerationStatus.APPROVED.key
+            ) {
+                return@withLock RewardClaimOutcome(false, 0, "Video is not eligible for coins.", "এই ভিডিওটি কয়েন রিওয়ার্ডের জন্য প্রযোজ্য নয়।")
+            }
 
-        val config = dao.getRewardConfig() ?: RewardConfigEntity()
-        val dayKey = fraudEngine.todayKey()
+            val config = dao.getRewardConfig() ?: RewardConfigEntity()
+            val dayKey = fraudEngine.todayKey()
 
-        // 1. Velocity / bot check
-        val velocity = fraudEngine.checkRewardVelocity()
-        if (!velocity.allowed) {
-            logFraud(uid, velocity.eventType, FraudSeverity.HIGH, velocity.reasonEn, velocity.riskScore)
-            return RewardClaimOutcome(false, 0, velocity.reasonEn, velocity.reasonBn, true)
-        }
+            // 1. Velocity / bot check
+            val velocity = fraudEngine.checkRewardVelocity()
+            if (!velocity.allowed) {
+                logFraud(uid, velocity.eventType, FraudSeverity.HIGH, velocity.reasonEn, velocity.riskScore)
+                return@withLock RewardClaimOutcome(false, 0, velocity.reasonEn, velocity.reasonBn, true)
+            }
 
-        // 2. Duplicate video reward today
-        if (dao.countVideoRewardedToday(uid, videoId, dayKey) > 0) {
-            return RewardClaimOutcome(false, 0, "Already earned coins for this video today.", "আজ এই ভিডিও থেকে কয়েন নেওয়া হয়েছে।")
-        }
+            // 2. Duplicate video reward today
+            if (dao.countVideoRewardedToday(uid, videoId, dayKey) > 0) {
+                return@withLock RewardClaimOutcome(false, 0, "Already earned coins for this video today.", "আজ এই ভিডিও থেকে কয়েন নেওয়া হয়েছে।")
+            }
 
-        // 3. Minimum watch dwell check
-        val dwell = fraudEngine.validateWatchDuration(watchedSeconds, config.videoWatchSeconds)
-        if (!dwell.allowed) {
-            logFraud(uid, dwell.eventType, FraudSeverity.MEDIUM, dwell.reasonEn, dwell.riskScore)
-            return RewardClaimOutcome(false, 0, dwell.reasonEn, dwell.reasonBn, true)
-        }
+            // 3. Minimum watch dwell check
+            val dwell = fraudEngine.validateWatchDuration(watchedSeconds, config.videoWatchSeconds)
+            if (!dwell.allowed) {
+                logFraud(uid, dwell.eventType, FraudSeverity.MEDIUM, dwell.reasonEn, dwell.riskScore)
+                return@withLock RewardClaimOutcome(false, 0, dwell.reasonEn, dwell.reasonBn, true)
+            }
 
-        // 4. Daily video reward cap
-        val todayCount = dao.getTodayRewardCountByType(uid, dayKey, TransactionType.VIDEO_REWARD.key)
-        if (todayCount >= config.dailyVideoRewardCap) {
-            return RewardClaimOutcome(
-                false,
-                0,
-                "Daily video reward cap (${config.dailyVideoRewardCap}) reached.",
-                "দৈনিক ভিডিও রিওয়ার্ডের সীমা (${config.dailyVideoRewardCap}) শেষ।"
+            // 4. Daily video reward cap
+            val todayCount = dao.getTodayRewardCountByType(uid, dayKey, TransactionType.VIDEO_REWARD.key)
+            if (todayCount >= config.dailyVideoRewardCap) {
+                return@withLock RewardClaimOutcome(
+                    false,
+                    0,
+                    "Daily video reward cap (${config.dailyVideoRewardCap}) reached.",
+                    "দৈনিক ভিডিও রিওয়ার্ডের সীমা (${config.dailyVideoRewardCap}) শেষ।"
+                )
+            }
+
+            // 5. Cooldown check
+            val lastTs = dao.getLastRewardTimestamp(uid)
+            val cooldown = fraudEngine.validateCooldown(lastTs, config.rewardCooldownSeconds)
+            if (!cooldown.allowed) {
+                logFraud(uid, cooldown.eventType, FraudSeverity.LOW, cooldown.reasonEn, cooldown.riskScore)
+                return@withLock RewardClaimOutcome(false, 0, cooldown.reasonEn, cooldown.reasonBn, true)
+            }
+
+            val referenceId = fraudEngine.generateReferenceId("VID")
+            val rewardCoins = video.rewardCoins.coerceAtLeast(1).toLong()
+            val status = verifyWithOptionalBackend(uid, "VIDEO_WATCH", referenceId, watchedSeconds, videoId)
+            val bdt = rewardCoins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
+
+            dao.insertWatchedReward(
+                WatchedRewardEntity(
+                    userId = uid,
+                    videoId = videoId,
+                    dayKey = dayKey,
+                    watchDurationSec = watchedSeconds
+                )
+            )
+            dao.updateUser(
+                user.copy(
+                    coinsBalance = user.coinsBalance + rewardCoins,
+                    lifetimeEarnedCoins = user.lifetimeEarnedCoins + rewardCoins,
+                    riskScore = (user.riskScore + velocity.riskScore).coerceAtMost(100)
+                )
+            )
+            dao.insertTransaction(
+                WalletTransactionEntity(
+                    userId = uid,
+                    type = TransactionType.VIDEO_REWARD.key,
+                    sourceLabel = video.title.ifBlank { video.caption.ifBlank { "Video #${video.id}" } }.take(36),
+                    coinsDelta = rewardCoins,
+                    bdtEquivalent = bdt,
+                    description = "Verified ${watchedSeconds}s watch reward",
+                    status = status.key,
+                    referenceId = referenceId,
+                    fraudScore = velocity.riskScore,
+                    dayKey = dayKey
+                )
+            )
+            RewardClaimOutcome(
+                granted = true,
+                coinsEarned = rewardCoins,
+                messageEn = "+$rewardCoins coins earned from watching!",
+                messageBn = "ভিডিও দেখে +$rewardCoins কয়েন অর্জিত হয়েছে!"
             )
         }
 
-        // 5. Cooldown check
-        val lastTs = dao.getLastRewardTimestamp(uid)
-        val cooldown = fraudEngine.validateCooldown(lastTs, config.rewardCooldownSeconds)
-        if (!cooldown.allowed) {
-            logFraud(uid, cooldown.eventType, FraudSeverity.LOW, cooldown.reasonEn, cooldown.riskScore)
-            return RewardClaimOutcome(false, 0, cooldown.reasonEn, cooldown.reasonBn, true)
-        }
+    suspend fun claimRewardedAd(uid: String, adNonce: String, isTestAd: Boolean): RewardClaimOutcome =
+        walletMutex.withLock {
+            val effectiveStatus = getEffectiveAccountStatus(uid)
+            val user = dao.getUser(uid) ?: return@withLock RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
+            if (effectiveStatus != AccountStatus.ACTIVE) {
+                return@withLock RewardClaimOutcome(false, 0, "Account suspended.", "অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
+            }
+            val config = dao.getRewardConfig() ?: RewardConfigEntity()
+            if (!config.adsEnabled) {
+                return@withLock RewardClaimOutcome(false, 0, "Rewarded ads are currently paused by admin.", "অ্যাডমিন বর্তমানে বিজ্ঞাপন বন্ধ রেখেছেন।")
+            }
+            val dayKey = fraudEngine.todayKey()
+            val velocity = fraudEngine.checkRewardVelocity()
+            if (!velocity.allowed) {
+                logFraud(uid, velocity.eventType, FraudSeverity.HIGH, velocity.reasonEn, velocity.riskScore)
+                return@withLock RewardClaimOutcome(false, 0, velocity.reasonEn, velocity.reasonBn, true)
+            }
+            val todayAds = dao.getTodayRewardCountByType(uid, dayKey, TransactionType.AD_REWARD.key)
+            if (todayAds >= config.dailyAdRewardCap) {
+                return@withLock RewardClaimOutcome(
+                    false,
+                    0,
+                    "Daily ad reward cap (${config.dailyAdRewardCap}) reached.",
+                    "দৈনিক বিজ্ঞাপন রিওয়ার্ড সীমা (${config.dailyAdRewardCap}) শেষ।"
+                )
+            }
 
-        val referenceId = fraudEngine.generateReferenceId("VID")
-        val rewardCoins = video.rewardCoins.coerceAtLeast(1).toLong()
-        val status = verifyWithOptionalBackend(uid, "VIDEO_WATCH", referenceId, watchedSeconds, videoId)
-        val bdt = rewardCoins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
+            val rewardCoins = config.adRewardCoins.coerceAtLeast(1).toLong()
+            val bdt = rewardCoins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
+            val status = verifyWithOptionalBackend(uid, "REWARDED_AD", adNonce, 15, null)
 
-        dao.insertWatchedReward(
-            WatchedRewardEntity(
-                userId = uid,
-                videoId = videoId,
-                dayKey = dayKey,
-                watchDurationSec = watchedSeconds
+            dao.updateUser(
+                user.copy(
+                    coinsBalance = user.coinsBalance + rewardCoins,
+                    lifetimeEarnedCoins = user.lifetimeEarnedCoins + rewardCoins
+                )
             )
-        )
-        dao.updateUser(
-            user.copy(
-                coinsBalance = user.coinsBalance + rewardCoins,
-                lifetimeEarnedCoins = user.lifetimeEarnedCoins + rewardCoins,
-                riskScore = (user.riskScore + velocity.riskScore).coerceAtMost(100)
+            val label = if (isTestAd) "Rewarded Ad (Test Unit)" else "Rewarded Video Ad"
+            dao.insertTransaction(
+                WalletTransactionEntity(
+                    userId = uid,
+                    type = TransactionType.AD_REWARD.key,
+                    sourceLabel = label,
+                    coinsDelta = rewardCoins,
+                    bdtEquivalent = bdt,
+                    description = if (isTestAd) "Test AdMob callback (no real revenue)" else "AdMob rewarded callback",
+                    status = status.key,
+                    referenceId = adNonce,
+                    fraudScore = velocity.riskScore,
+                    dayKey = dayKey
+                )
             )
-        )
-        dao.insertTransaction(
-            WalletTransactionEntity(
-                userId = uid,
-                type = TransactionType.VIDEO_REWARD.key,
-                sourceLabel = video.title.ifBlank { video.caption.ifBlank { "Video #${video.id}" } }.take(36),
-                coinsDelta = rewardCoins,
-                bdtEquivalent = bdt,
-                description = "Verified ${watchedSeconds}s watch reward",
-                status = status.key,
-                referenceId = referenceId,
-                fraudScore = velocity.riskScore,
-                dayKey = dayKey
-            )
-        )
-        return RewardClaimOutcome(
-            granted = true,
-            coinsEarned = rewardCoins,
-            messageEn = "+$rewardCoins coins earned from watching!",
-            messageBn = "ভিডিও দেখে +$rewardCoins কয়েন অর্জিত হয়েছে!"
-        )
-    }
-
-    suspend fun claimRewardedAd(uid: String, adNonce: String, isTestAd: Boolean): RewardClaimOutcome {
-        val user = dao.getUser(uid) ?: return RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
-        if (user.isSuspended) {
-            return RewardClaimOutcome(false, 0, "Account suspended.", "অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
-        }
-        val config = dao.getRewardConfig() ?: RewardConfigEntity()
-        if (!config.adsEnabled) {
-            return RewardClaimOutcome(false, 0, "Rewarded ads are currently paused by admin.", "অ্যাডমিন বর্তমানে বিজ্ঞাপন বন্ধ রেখেছেন।")
-        }
-        val dayKey = fraudEngine.todayKey()
-        val velocity = fraudEngine.checkRewardVelocity()
-        if (!velocity.allowed) {
-            logFraud(uid, velocity.eventType, FraudSeverity.HIGH, velocity.reasonEn, velocity.riskScore)
-            return RewardClaimOutcome(false, 0, velocity.reasonEn, velocity.reasonBn, true)
-        }
-        val todayAds = dao.getTodayRewardCountByType(uid, dayKey, TransactionType.AD_REWARD.key)
-        if (todayAds >= config.dailyAdRewardCap) {
-            return RewardClaimOutcome(
-                false,
-                0,
-                "Daily ad reward cap (${config.dailyAdRewardCap}) reached.",
-                "দৈনিক বিজ্ঞাপন রিওয়ার্ড সীমা (${config.dailyAdRewardCap}) শেষ।"
+            RewardClaimOutcome(
+                granted = true,
+                coinsEarned = rewardCoins,
+                messageEn = "+$rewardCoins coins credited (${if (isTestAd) "test ad unit" else "ad verified"}).",
+                messageBn = "+$rewardCoins কয়েন যুক্ত হয়েছে (${if (isTestAd) "টেস্ট অ্যাড ইউনিট" else "ভেরিফায়েড"})।"
             )
         }
 
-        val rewardCoins = config.adRewardCoins.coerceAtLeast(1).toLong()
-        val bdt = rewardCoins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
-        val status = verifyWithOptionalBackend(uid, "REWARDED_AD", adNonce, 15, null)
+    suspend fun claimDailyLoginBonus(uid: String): RewardClaimOutcome =
+        walletMutex.withLock {
+            val effectiveStatus = getEffectiveAccountStatus(uid)
+            val user = dao.getUser(uid) ?: return@withLock RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
+            if (effectiveStatus != AccountStatus.ACTIVE) {
+                return@withLock RewardClaimOutcome(false, 0, "Account suspended.", "অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
+            }
+            val today = fraudEngine.todayKey()
+            if (user.lastLoginBonusDay == today) {
+                return@withLock RewardClaimOutcome(false, 0, "Daily bonus already claimed today.", "আজকের ডেইলি বোনাস ইতিমধ্যেই নেওয়া হয়েছে।")
+            }
+            val config = dao.getRewardConfig() ?: RewardConfigEntity()
+            val yesterday = yesterdayKey()
+            val nextStreak = if (user.lastLoginBonusDay == yesterday) (user.streakDays % 7) + 1 else 1
+            val streakMultiplierBonus = (nextStreak - 1) * 5
+            val coins = (config.dailyLoginBaseCoins + streakMultiplierBonus).toLong()
+            val bdt = coins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
+            val ref = fraudEngine.generateReferenceId("DAY")
 
-        dao.updateUser(
-            user.copy(
-                coinsBalance = user.coinsBalance + rewardCoins,
-                lifetimeEarnedCoins = user.lifetimeEarnedCoins + rewardCoins
+            dao.updateUser(
+                user.copy(
+                    coinsBalance = user.coinsBalance + coins,
+                    lifetimeEarnedCoins = user.lifetimeEarnedCoins + coins,
+                    streakDays = nextStreak,
+                    lastLoginBonusDay = today
+                )
             )
-        )
-        val label = if (isTestAd) "Rewarded Ad (Test Unit)" else "Rewarded Video Ad"
-        dao.insertTransaction(
-            WalletTransactionEntity(
-                userId = uid,
-                type = TransactionType.AD_REWARD.key,
-                sourceLabel = label,
-                coinsDelta = rewardCoins,
-                bdtEquivalent = bdt,
-                description = if (isTestAd) "Test AdMob callback (no real revenue)" else "AdMob rewarded callback",
-                status = status.key,
-                referenceId = adNonce,
-                fraudScore = velocity.riskScore,
-                dayKey = dayKey
+            dao.insertTransaction(
+                WalletTransactionEntity(
+                    userId = uid,
+                    type = TransactionType.DAILY_BONUS.key,
+                    sourceLabel = "Day $nextStreak Login Bonus",
+                    coinsDelta = coins,
+                    bdtEquivalent = bdt,
+                    description = "Daily check-in streak reward",
+                    status = if (backendSyncMode == BackendSyncMode.BACKEND_CONFIGURED) TransactionStatus.PENDING_VERIFICATION.key else TransactionStatus.RECORDED_LOCAL.key,
+                    referenceId = ref,
+                    dayKey = today
+                )
             )
-        )
-        return RewardClaimOutcome(
-            granted = true,
-            coinsEarned = rewardCoins,
-            messageEn = "+$rewardCoins coins credited (${if (isTestAd) "test ad unit" else "ad verified"}).",
-            messageBn = "+$rewardCoins কয়েন যুক্ত হয়েছে (${if (isTestAd) "টেস্ট অ্যাড ইউনিট" else "ভেরিফায়েড"})।"
-        )
-    }
+            RewardClaimOutcome(
+                granted = true,
+                coinsEarned = coins,
+                messageEn = "Day $nextStreak streak! +$coins coins added.",
+                messageBn = "দিন $nextStreak বোনাস! +$coins কয়েন যুক্ত হয়েছে।"
+            )
+        }
 
-    suspend fun claimDailyLoginBonus(uid: String): RewardClaimOutcome {
-        val user = dao.getUser(uid) ?: return RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
-        if (user.isSuspended) {
-            return RewardClaimOutcome(false, 0, "Account suspended.", "অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
-        }
-        val today = fraudEngine.todayKey()
-        if (user.lastLoginBonusDay == today) {
-            return RewardClaimOutcome(false, 0, "Daily bonus already claimed today.", "আজকের ডেইলি বোনাস ইতিমধ্যেই নেওয়া হয়েছে।")
-        }
-        val config = dao.getRewardConfig() ?: RewardConfigEntity()
-        val yesterday = yesterdayKey()
-        val nextStreak = if (user.lastLoginBonusDay == yesterday) (user.streakDays % 7) + 1 else 1
-        val streakMultiplierBonus = (nextStreak - 1) * 5
-        val coins = (config.dailyLoginBaseCoins + streakMultiplierBonus).toLong()
-        val bdt = coins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
-        val ref = fraudEngine.generateReferenceId("DAY")
+    suspend fun applyReferralCode(uid: String, rawCode: String): RewardClaimOutcome =
+        walletMutex.withLock {
+            val effectiveStatus = getEffectiveAccountStatus(uid)
+            val user = dao.getUser(uid) ?: return@withLock RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
+            if (effectiveStatus != AccountStatus.ACTIVE) {
+                return@withLock RewardClaimOutcome(false, 0, "Account suspended.", "অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
+            }
+            if (user.referredByCode != null) {
+                return@withLock RewardClaimOutcome(false, 0, "A referral code has already been applied to your account.", "আপনার অ্যাকাউন্টে ইতিমধ্যেই রেফারেল কোড ব্যবহার করা হয়েছে।")
+            }
+            val check = fraudEngine.validateReferralCode(rawCode, user.referralCode)
+            if (!check.allowed) {
+                logFraud(uid, check.eventType, FraudSeverity.MEDIUM, check.reasonEn, check.riskScore)
+                return@withLock RewardClaimOutcome(false, 0, check.reasonEn, check.reasonBn, true)
+            }
+            val code = rawCode.trim().uppercase()
+            if (dao.countAppliedReferralCode(uid, code) > 0) {
+                return@withLock RewardClaimOutcome(false, 0, "Referral code already recorded.", "এই রেফারেল কোড ইতিমধ্যে যুক্ত আছে।")
+            }
+            val config = dao.getRewardConfig() ?: RewardConfigEntity()
+            val coins = config.referralRewardCoins.toLong()
+            val bdt = coins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
+            val ref = fraudEngine.generateReferenceId("REF")
+            val dayKey = fraudEngine.todayKey()
 
-        dao.updateUser(
-            user.copy(
-                coinsBalance = user.coinsBalance + coins,
-                lifetimeEarnedCoins = user.lifetimeEarnedCoins + coins,
-                streakDays = nextStreak,
-                lastLoginBonusDay = today
+            dao.updateUser(
+                user.copy(
+                    referredByCode = code,
+                    coinsBalance = user.coinsBalance + coins,
+                    lifetimeEarnedCoins = user.lifetimeEarnedCoins + coins
+                )
             )
-        )
-        dao.insertTransaction(
-            WalletTransactionEntity(
-                userId = uid,
-                type = TransactionType.DAILY_BONUS.key,
-                sourceLabel = "Day $nextStreak Login Bonus",
-                coinsDelta = coins,
-                bdtEquivalent = bdt,
-                description = "Daily check-in streak reward",
-                status = if (backendSyncMode == BackendSyncMode.BACKEND_CONFIGURED) TransactionStatus.PENDING_VERIFICATION.key else TransactionStatus.RECORDED_LOCAL.key,
-                referenceId = ref,
-                dayKey = today
+            dao.insertReferral(
+                ReferralRecordEntity(
+                    userId = uid,
+                    appliedCode = code,
+                    rewardCoins = coins,
+                    status = if (backendSyncMode == BackendSyncMode.BACKEND_CONFIGURED) "PENDING_VERIFICATION" else "LOCAL_RECORDED"
+                )
             )
-        )
-        return RewardClaimOutcome(
-            granted = true,
-            coinsEarned = coins,
-            messageEn = "Day $nextStreak streak! +$coins coins added.",
-            messageBn = "দিন $nextStreak বোনাস! +$coins কয়েন যুক্ত হয়েছে।"
-        )
-    }
-
-    suspend fun applyReferralCode(uid: String, rawCode: String): RewardClaimOutcome {
-        val user = dao.getUser(uid) ?: return RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
-        if (user.referredByCode != null) {
-            return RewardClaimOutcome(false, 0, "A referral code has already been applied to your account.", "আপনার অ্যাকাউন্টে ইতিমধ্যেই রেফারেল কোড ব্যবহার করা হয়েছে।")
+            dao.insertTransaction(
+                WalletTransactionEntity(
+                    userId = uid,
+                    type = TransactionType.REFERRAL_BONUS.key,
+                    sourceLabel = "Referral: $code",
+                    coinsDelta = coins,
+                    bdtEquivalent = bdt,
+                    description = "Welcome bonus (requires server check for live payout)",
+                    status = TransactionStatus.PENDING_VERIFICATION.key,
+                    referenceId = ref,
+                    dayKey = dayKey
+                )
+            )
+            RewardClaimOutcome(
+                granted = true,
+                coinsEarned = coins,
+                messageEn = "Referral code $code applied! +$coins coins pending verification.",
+                messageBn = "রেফারেল কোড $code গৃহীত! +$coins কয়েন যাচাইয়ের অপেক্ষায়।"
+            )
         }
-        val check = fraudEngine.validateReferralCode(rawCode, user.referralCode)
-        if (!check.allowed) {
-            logFraud(uid, check.eventType, FraudSeverity.MEDIUM, check.reasonEn, check.riskScore)
-            return RewardClaimOutcome(false, 0, check.reasonEn, check.reasonBn, true)
-        }
-        val code = rawCode.trim().uppercase()
-        if (dao.countAppliedReferralCode(uid, code) > 0) {
-            return RewardClaimOutcome(false, 0, "Referral code already recorded.", "এই রেফারেল কোড ইতিমধ্যে যুক্ত আছে।")
-        }
-        val config = dao.getRewardConfig() ?: RewardConfigEntity()
-        val coins = config.referralRewardCoins.toLong()
-        val bdt = coins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
-        val ref = fraudEngine.generateReferenceId("REF")
-        val dayKey = fraudEngine.todayKey()
-
-        dao.updateUser(
-            user.copy(
-                referredByCode = code,
-                coinsBalance = user.coinsBalance + coins,
-                lifetimeEarnedCoins = user.lifetimeEarnedCoins + coins
-            )
-        )
-        dao.insertReferral(
-            ReferralRecordEntity(
-                userId = uid,
-                appliedCode = code,
-                rewardCoins = coins,
-                status = if (backendSyncMode == BackendSyncMode.BACKEND_CONFIGURED) "PENDING_VERIFICATION" else "LOCAL_RECORDED"
-            )
-        )
-        dao.insertTransaction(
-            WalletTransactionEntity(
-                userId = uid,
-                type = TransactionType.REFERRAL_BONUS.key,
-                sourceLabel = "Referral: $code",
-                coinsDelta = coins,
-                bdtEquivalent = bdt,
-                description = "Welcome bonus (requires server check for live payout)",
-                status = TransactionStatus.PENDING_VERIFICATION.key,
-                referenceId = ref,
-                dayKey = dayKey
-            )
-        )
-        return RewardClaimOutcome(
-            granted = true,
-            coinsEarned = coins,
-            messageEn = "Referral code $code applied! +$coins coins pending verification.",
-            messageBn = "রেফারেল কোড $code গৃহীত! +$coins কয়েন যাচাইয়ের অপেক্ষায়।"
-        )
-    }
 
     suspend fun requestWithdrawal(
         uid: String,
         method: PaymentMethod,
         rawAccountNumber: String,
         bdtAmountInput: Double
-    ): Result<WithdrawalRequestEntity> {
-        val user = dao.getUser(uid) ?: return Result.failure(IllegalStateException("User not found"))
-        if (user.isSuspended) {
-            return Result.failure(IllegalStateException("Your account is suspended and cannot withdraw."))
+    ): Result<WithdrawalRequestEntity> = walletMutex.withLock {
+        val effectiveStatus = getEffectiveAccountStatus(uid)
+        val user = dao.getUser(uid) ?: return@withLock Result.failure(IllegalStateException("User not found"))
+        if (effectiveStatus != AccountStatus.ACTIVE) {
+            return@withLock Result.failure(IllegalStateException("Your account is restricted and cannot withdraw."))
+        }
+        if (!bdtAmountInput.isFinite() || bdtAmountInput <= 0.0) {
+            return@withLock Result.failure(IllegalArgumentException("Enter a valid withdrawal amount."))
         }
         val config = dao.getRewardConfig() ?: RewardConfigEntity()
         if (!fraudEngine.validateBangladeshiWalletNumber(method.id, rawAccountNumber)) {
-            return Result.failure(IllegalArgumentException("Enter a valid ${method.displayName} number (e.g. ${method.hintDigits})."))
+            return@withLock Result.failure(IllegalArgumentException("Enter a valid ${method.displayName} number (e.g. ${method.hintDigits})."))
         }
-        if (bdtAmountInput < config.minWithdrawalBdt.toDouble()) {
-            return Result.failure(IllegalArgumentException("Minimum withdrawal is ৳${config.minWithdrawalBdt} BDT."))
+        val coinsPerBdt = config.coinsPerBdt.coerceAtLeast(1)
+        val minCoinsRequired = config.minWithdrawalBdt.toLong() * coinsPerBdt
+        val safeBdtAmount = ((bdtAmountInput * 100.0).roundToLong()) / 100.0
+        val coinsNeeded = (safeBdtAmount * coinsPerBdt).roundToLong()
+        if (safeBdtAmount < config.minWithdrawalBdt.toDouble() || coinsNeeded < minCoinsRequired) {
+            return@withLock Result.failure(IllegalArgumentException("Minimum withdrawal is ৳${config.minWithdrawalBdt} BDT."))
         }
-        val coinsNeeded = (bdtAmountInput * config.coinsPerBdt).toLong()
         if (coinsNeeded <= 0L || coinsNeeded > user.coinsBalance) {
-            val availableBdt = user.coinsBalance.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
-            return Result.failure(IllegalArgumentException("Insufficient balance. Available: ৳%.2f BDT.".format(Locale.US, availableBdt)))
+            val availableBdt = user.coinsBalance.toDouble() / coinsPerBdt
+            return@withLock Result.failure(IllegalArgumentException("Insufficient balance. Available: ৳%.2f BDT.".format(Locale.US, availableBdt)))
         }
 
         val cleanAccount = rawAccountNumber.filter { it.isDigit() }
@@ -908,7 +950,7 @@ class VideoEarnRepository(
                         method = method.id,
                         accountNumber = cleanAccount,
                         coinsRequested = coinsNeeded,
-                        bdtAmount = bdtAmountInput,
+                        bdtAmount = safeBdtAmount,
                         referenceId = ref
                     )
                 )
@@ -924,11 +966,12 @@ class VideoEarnRepository(
             method = method.id,
             accountNumber = cleanAccount,
             coinsRequested = coinsNeeded,
-            bdtAmount = bdtAmountInput,
+            bdtAmount = safeBdtAmount,
             status = WithdrawalStatus.PENDING_VERIFICATION.key,
             adminNote = if (backendSyncMode == BackendSyncMode.LOCAL_PREVIEW_ONLY)
                 "Queued locally — connect live backend to send real ${method.displayName} payout."
             else "Awaiting backend payout verification.",
+            trxId = "",
             referenceId = ref,
             verificationMode = mode
         )
@@ -945,28 +988,51 @@ class VideoEarnRepository(
                 type = TransactionType.WITHDRAWAL_REQUEST.key,
                 sourceLabel = "${method.displayName} ••••${cleanAccount.takeLast(4)}",
                 coinsDelta = -coinsNeeded,
-                bdtEquivalent = bdtAmountInput,
+                bdtEquivalent = safeBdtAmount,
                 description = "Withdrawal queued (pending verification)",
                 status = TransactionStatus.PENDING_VERIFICATION.key,
                 referenceId = ref,
                 dayKey = dayKey
             )
         )
-        return Result.success(request.copy(id = reqId))
+        Result.success(request.copy(id = reqId))
     }
 
     // --- Admin Actions ---
 
-    suspend fun adminReviewWithdrawal(withdrawalId: Long, approve: Boolean, note: String) {
-        val req = dao.getWithdrawal(withdrawalId) ?: return
-        if (req.status != WithdrawalStatus.PENDING_VERIFICATION.key) return
-        val user = dao.getUser(req.userId) ?: return
+    suspend fun adminReviewWithdrawal(
+        withdrawalId: Long,
+        approve: Boolean,
+        note: String,
+        trxId: String = ""
+    ): Result<Unit> = walletMutex.withLock {
+        val req = dao.getWithdrawal(withdrawalId)
+            ?: return@withLock Result.failure(IllegalStateException("Withdrawal request not found."))
+        if (req.status != WithdrawalStatus.PENDING_VERIFICATION.key) {
+            return@withLock Result.failure(IllegalStateException("Withdrawal already processed."))
+        }
+        val user = dao.getUser(req.userId)
+            ?: return@withLock Result.failure(IllegalStateException("User not found."))
+        val cleanTrx = trxId.trim().uppercase()
+        if (approve) {
+            if (!fraudEngine.validateTrxId(cleanTrx)) {
+                return@withLock Result.failure(
+                    IllegalArgumentException("অনুমোদনের জন্য ৬-২৪ অক্ষরের সঠিক TrxID লিখুন। / Enter a valid 6-24 character TrxID.")
+                )
+            }
+            if (dao.countApprovedByTrxId(cleanTrx) > 0) {
+                return@withLock Result.failure(
+                    IllegalArgumentException("এই TrxID ইতিমধ্যেই অন্য একটি উত্তোলনে ব্যবহৃত হয়েছে। / Duplicate TrxID.")
+                )
+            }
+        }
         val nextStatus = if (approve) WithdrawalStatus.APPROVED.key else WithdrawalStatus.REJECTED.key
         dao.updateWithdrawal(
             req.copy(
                 status = nextStatus,
-                adminNote = note.ifBlank {
-                    if (approve) "Approved in admin console (external payout still required)."
+                trxId = if (approve) cleanTrx else "",
+                adminNote = note.trim().take(200).ifBlank {
+                    if (approve) "TrxID $cleanTrx verified in admin console."
                     else "Rejected — coins refunded to wallet."
                 },
                 updatedAt = System.currentTimeMillis()
@@ -997,6 +1063,7 @@ class VideoEarnRepository(
                 )
             )
         }
+        Result.success(Unit)
     }
 
     suspend fun adminToggleVideoRewardEligibility(videoId: Long) {
@@ -1113,7 +1180,22 @@ class VideoEarnRepository(
     }
 
     suspend fun adminUpdateRewardConfig(config: RewardConfigEntity) {
-        dao.upsertRewardConfig(config.copy(id = 1, updatedAt = System.currentTimeMillis()))
+        dao.upsertRewardConfig(
+            config.copy(
+                id = 1,
+                coinsPerBdt = config.coinsPerBdt.coerceIn(1, 10_000),
+                minWithdrawalBdt = config.minWithdrawalBdt.coerceIn(10, 50_000),
+                videoWatchSeconds = config.videoWatchSeconds.coerceIn(5, 120),
+                videoRewardCoins = config.videoRewardCoins.coerceIn(1, 1000),
+                adRewardCoins = config.adRewardCoins.coerceIn(1, 1000),
+                dailyLoginBaseCoins = config.dailyLoginBaseCoins.coerceIn(1, 1000),
+                referralRewardCoins = config.referralRewardCoins.coerceIn(1, 5000),
+                dailyVideoRewardCap = config.dailyVideoRewardCap.coerceIn(1, 500),
+                dailyAdRewardCap = config.dailyAdRewardCap.coerceIn(1, 200),
+                rewardCooldownSeconds = config.rewardCooldownSeconds.coerceIn(3, 600),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
     }
 
     private suspend fun verifyWithOptionalBackend(

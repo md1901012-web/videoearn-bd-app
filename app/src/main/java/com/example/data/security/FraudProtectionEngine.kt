@@ -42,6 +42,11 @@ class FraudProtectionEngine {
         }
     }
 
+    fun validateTrxId(rawTrxId: String): Boolean {
+        val clean = rawTrxId.trim().uppercase()
+        return clean.matches(Regex("^[A-Z0-9_-]{6,24}$"))
+    }
+
     fun checkRewardVelocity(nowMillis: Long = System.currentTimeMillis()): FraudCheckResult {
         while (recentAttempts.peekFirst()?.let { nowMillis - it > 30_000L } == true) {
             recentAttempts.pollFirst()

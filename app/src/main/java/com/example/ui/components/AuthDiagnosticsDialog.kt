@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.cloud.AuthDiagnostics
+import com.example.data.cloud.PhoneAuthDiagnosticStatus
 import com.example.ui.theme.EmeraldPrimaryDark
 import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
@@ -171,19 +172,28 @@ fun AuthDiagnosticsDialog(
                         ok = snapshot.firebaseInitialized
                     )
                     DiagnosticRow(
-                        label = "APK Signer SHA-1",
-                        value = if (snapshot.apkSha1.equals("9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02", ignoreCase = true)) {
+                        label = "Phone Auth (OTP & Test Number)",
+                        value = snapshot.phoneAuthLabel,
+                        ok = snapshot.phoneAuthStatus != PhoneAuthDiagnosticStatus.DISABLED_IN_CONSOLE &&
+                            snapshot.phoneAuthStatus != PhoneAuthDiagnosticStatus.FIREBASE_UNINITIALIZED
+                    )
+                    val sha1Known = AuthDiagnostics.isKnownApkSha1(snapshot.apkSha1)
+                    val signerType = AuthDiagnostics.classifySignerLabel(snapshot.apkSha1)
+                    DiagnosticRow(
+                        label = "APK Signer SHA-1 ($signerType)",
+                        value = if (sha1Known) {
                             snapshot.apkSha1
                         } else {
-                            "${snapshot.apkSha1}\nExpected: 9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02"
+                            "${snapshot.apkSha1}\nExpected Release: ${AuthDiagnostics.RELEASE_SHA1}\nor Debug: ${AuthDiagnostics.DEBUG_SHA1}"
                         },
-                        ok = snapshot.apkSha1.equals("9F:55:23:4E:56:D1:79:1C:88:DE:6A:2A:28:E5:64:AC:30:31:D5:02", ignoreCase = true),
+                        ok = sha1Known,
                         monospace = true
                     )
                     DiagnosticRow(
                         label = "APK Signer SHA-256",
                         value = snapshot.apkSha256,
-                        ok = snapshot.apkSha256 != "unavailable",
+                        ok = AuthDiagnostics.isKnownApkSha256(snapshot.apkSha256) ||
+                            (snapshot.apkSha256 != "unavailable" && sha1Known),
                         monospace = true
                     )
                     DiagnosticRow(

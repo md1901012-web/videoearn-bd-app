@@ -144,6 +144,16 @@ class AuthAndUploadEndToEndTest {
 
     @Test
     fun facebookLoginDoesNotCrashAndReportsSdkSetupMessage() = runTest {
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
+            com.google.firebase.FirebaseApp.initializeApp(
+                context,
+                com.google.firebase.FirebaseOptions.Builder()
+                    .setProjectId("gen-lang-client-0692126933")
+                    .setApplicationId("1:123456789012:android:testapp001")
+                    .setApiKey("AIzaSyTestDummyKeyForUnitTestOnly12345678")
+                    .build()
+            )
+        }
         var reportedError: String? = null
         com.example.data.cloud.signInWithFacebookOAuth(
             context = context,

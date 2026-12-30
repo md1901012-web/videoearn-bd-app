@@ -36,16 +36,22 @@ android {
       "\"${System.getenv("REWARD_BACKEND_BASE_URL") ?: ""}\""
     )
     // Optional free-tier Cloudinary unsigned upload config (no API secret in client APK).
-    // Configure both in AI Studio Secrets for cloud video posting across devices.
+    // Configure both in AI Studio Secrets or GitHub Secrets for cloud video/photo posting across devices.
+    val cloudinaryCloudName = (System.getenv("CLOUDINARY_CLOUD_NAME") ?: "").trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
+    val cloudinaryUploadPreset = (System.getenv("CLOUDINARY_UPLOAD_PRESET") ?: "").trim()
+      .replace("\\", "\\\\")
+      .replace("\"", "\\\"")
     buildConfigField(
       "String",
       "CLOUDINARY_CLOUD_NAME",
-      "\"${System.getenv("CLOUDINARY_CLOUD_NAME") ?: ""}\""
+      "\"$cloudinaryCloudName\""
     )
     buildConfigField(
       "String",
       "CLOUDINARY_UPLOAD_PRESET",
-      "\"${System.getenv("CLOUDINARY_UPLOAD_PRESET") ?: ""}\""
+      "\"$cloudinaryUploadPreset\""
     )
     // Optional Meta Facebook Login SDK credentials (no fake defaults, never crashes when unset).
     // Configure both in AI Studio Secrets or GitHub Actions Secrets once Meta App is ready.

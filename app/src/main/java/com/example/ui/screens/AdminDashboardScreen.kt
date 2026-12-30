@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -39,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -84,8 +86,8 @@ fun AdminDashboardScreen(
     fraudLogs: List<FraudLogEntity>,
     config: RewardConfigEntity,
     onBack: () -> Unit,
-    onApproveWithdrawal: (Long) -> Unit,
-    onRejectWithdrawal: (Long) -> Unit,
+    onApproveWithdrawal: (Long, String, String) -> Unit,
+    onRejectWithdrawal: (Long, String) -> Unit,
     onToggleVideoReward: (Long) -> Unit,
     onToggleVideoVisibility: (Long) -> Unit,
     onDeleteVideo: (Long) -> Unit,
@@ -364,14 +366,26 @@ private fun AdminOverviewTab(
 @Composable
 private fun AdminWithdrawalsTab(
     withdrawals: List<WithdrawalRequestEntity>,
-    onApprove: (Long) -> Unit,
-    onReject: (Long) -> Unit
+    onApprove: (Long, String, String) -> Unit,
+    onReject: (Long, String) -> Unit
 ) {
     val strings = LocalAppStrings.current
+    var pendingApproveReq by remember { mutableStateOf<WithdrawalRequestEntity?>(null) }
+    var pendingRejectReq by remember { mutableStateOf<WithdrawalRequestEntity?>(null) }
+    var trxInput by remember { mutableStateOf("") }
+    var noteInput by remember { mutableStateOf("") }
+    var rejectReasonInput by remember { mutableStateOf("") }
+    val trxRegex = remember { Regex("^[A-Z0-9_-]{6,24}$") }
+
     LazyColumn(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        item {
+            BackendNoticeBanner(
+                text = "Approve requires a valid 6-24 char bKash/Nagad/Rocket TrxID so users can verify payouts in their wallet history."
+            )
+        }
         if (withdrawals.isEmpty()) {
             item {
                 Text("No withdrawal requests yet.", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -389,23 +403,161 @@ private fun AdminWithdrawalsTab(
                         }
                         Text(formatBdt(req.bdtAmount), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                     }
+                    if (req.trxId.isNotBlank()) {
+                        Text(
+                            text = "TrxID: ${req.trxId}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = StatusSuccess
+                        )
+                    }
+                    if (req.adminNote.isNotBlank()) {
+                        Text(
+                            text = req.adminNote,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     StatusPill(statusKey = req.status)
                     if (req.status == WithdrawalStatus.PENDING_VERIFICATION.key) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
-                                onClick = { onApprove(req.id) },
+                                onClick = {
+                                    trxInput = ""
+                                    noteInput = ""
+                                    pendingApproveReq = req
+                                },
                                 colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess),
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_approve_withdrawal_${req.id}")
                             ) { Text(strings.approve, color = Color.Black) }
                             OutlinedButton(
-                                onClick = { onReject(req.id) },
-                                modifier = Modifier.weight(1f)
+                                onClick = {
+                                    rejectReasonInput = ""
+                                    pendingRejectReq = req
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("admin_reject_withdrawal_${req.id}")
                             ) { Text(strings.rejectRefund, color = StatusDanger) }
                         }
                     }
                 }
             }
         }
+    }
+
+    val approveTarget = pendingApproveReq
+    if (approveTarget != null) {
+        val cleanTrx = trxInput.trim().uppercase()
+        val isTrxValid = trxRegex.matches(cleanTrx)
+        AlertDialog(
+            onDismissRequest = { pendingApproveReq = null },
+            title = { Text("TrxID যাচাই ও অনুমোদন / Verify TrxID") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${approveTarget.method} • ${approveTarget.accountNumber} • ${formatBdt(approveTarget.bdtAmount)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    OutlinedTextField(
+                        value = trxInput,
+                        onValueChange = { if (it.length <= 24) trxInput = it.uppercase() },
+                        label = { Text("Payment TrxID (6-24 chars)") },
+                        placeholder = { Text("e.g. BGD9A82K1P") },
+                        singleLine = true,
+                        isError = trxInput.isNotBlank() && !isTrxValid,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_trx_id_input")
+                    )
+                    if (trxInput.isNotBlank() && !isTrxValid) {
+                        Text(
+                            text = "৬-২৪ অক্ষরের ইংরেজি বর্ণ/সংখ্যা দিন।",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = StatusDanger
+                        )
+                    }
+                    OutlinedTextField(
+                        value = noteInput,
+                        onValueChange = { if (it.length <= 160) noteInput = it },
+                        label = { Text("Admin Note (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onApprove(approveTarget.id, cleanTrx, noteInput.trim())
+                        pendingApproveReq = null
+                    },
+                    enabled = isTrxValid,
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusSuccess),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("admin_confirm_trx_approve")
+                ) {
+                    Text(strings.approve, color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingApproveReq = null },
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    val rejectTarget = pendingRejectReq
+    if (rejectTarget != null) {
+        AlertDialog(
+            onDismissRequest = { pendingRejectReq = null },
+            title = { Text("উত্তোলন বাতিল ও রিফান্ড / Reject & Refund") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "${rejectTarget.method} • ${rejectTarget.accountNumber} • ${formatBdt(rejectTarget.bdtAmount)}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedTextField(
+                        value = rejectReasonInput,
+                        onValueChange = { if (it.length <= 160) rejectReasonInput = it },
+                        label = { Text("Reason (optional)") },
+                        placeholder = { Text("e.g. Invalid wallet account") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onReject(rejectTarget.id, rejectReasonInput.trim())
+                        pendingRejectReq = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = StatusDanger),
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text(strings.rejectRefund, color = Color.White, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingRejectReq = null },
+                    modifier = Modifier.height(48.dp)
+                ) {
+                    Text(strings.cancel)
+                }
+            }
+        )
     }
 }
 

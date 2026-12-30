@@ -148,6 +148,13 @@ object AuthValidation {
             error is FirebaseAuthUserCollisionException ||
                 code == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL" ->
                 "এই ইমেইল/নম্বর ইতিমধ্যেই অন্য একটি পদ্ধতিতে যুক্ত আছে। আগের পদ্ধতিতে লগইন করে Profile → লিঙ্কড অ্যাকাউন্ট থেকে যুক্ত করুন।"
+            msg.contains("BILLING_NOT_ENABLED", ignoreCase = true) ||
+                code == "ERROR_BILLING_NOT_ENABLED" ->
+                "Firebase Spark ফ্রি প্ল্যানে আসল মোবাইল নম্বরে SMS OTP পাঠানো যায় না। পরীক্ষার জন্য Firebase Console → Authentication → Phone → Phone numbers for testing-এ যুক্ত Test Number ও Test Code ব্যবহার করুন।"
+            code == "ERROR_INVALID_PHONE_NUMBER" ||
+                msg.contains("INVALID_PHONE_NUMBER", ignoreCase = true) ||
+                msg.contains("format of the phone number", ignoreCase = true) ->
+                "মোবাইল নম্বর ফরম্যাট সঠিক নয়। বাংলাদেশী নম্বরের জন্য 017XXXXXXXX বা +88017XXXXXXXX দিন।"
             code == "ERROR_INVALID_VERIFICATION_CODE" ||
                 msg.contains("verification code", ignoreCase = true) ->
                 "ভুল OTP কোড। SMS-এর ৬ সংখ্যার সঠিক কোড দিন।"
@@ -180,6 +187,8 @@ object AuthValidation {
             msg.contains("DEVELOPER_ERROR", ignoreCase = true) ||
                 msg.contains("10:", ignoreCase = false) ||
                 msg.contains("28444", ignoreCase = false) ||
+                msg.contains("17093", ignoreCase = false) ||
+                msg.contains("INVALID_APP_CREDENTIAL", ignoreCase = true) ||
                 msg.contains("reauth", ignoreCase = true) ||
                 msg.contains("captcha", ignoreCase = true) ||
                 msg.contains("app credential", ignoreCase = true) ||

@@ -18,9 +18,12 @@ import com.example.data.prefs.AppPreferences
 import com.example.data.remote.RewardBackendClient
 import com.example.data.repository.VideoEarnRepository
 import com.example.data.security.FraudProtectionEngine
+import com.example.data.cloud.CloudVideoPost
 import com.example.data.upload.CloudinaryReadiness
 import com.example.data.upload.VideoUploadException
 import com.example.data.upload.VideoUploadManager
+import com.google.firebase.Timestamp
+import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -34,6 +37,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.net.InetSocketAddress
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
@@ -264,5 +268,166 @@ class UploadAndModerationTest {
             fileSizeBytes = 1000L
         )
         assertTrue(bannedPost.isFailure)
+    }
+
+    @Test
+    fun `cloudinary unsigned photo and video uploads stream multipart preset and avoid duplicates in feed`() = runTest {
+        val capturedPaths = mutableListOf<String>()
+        val capturedBodies = mutableListOf<String>()
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            val path = exchange.requestURI.path
+            val bodyBytes = exchange.requestBody.readBytes()
+            capturedPaths += path
+            capturedBodies += String(bodyBytes, Charsets.UTF_8)
+
+            val respJson = if (path.endsWith("/image/upload")) {
+                """{"secure_url":"https://res.cloudinary.com/demo_cloud/image/upload/v1/dhaka_photo.jpg","bytes":${bodyBytes.size}}"""
+            } else {
+                """{"secure_url":"https://res.cloudinary.com/demo_cloud/video/upload/v1/dhaka_reel.mp4","duration":18.4,"bytes":${bodyBytes.size}}"""
+            }
+            val respBytes = respJson.toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, respBytes.size.toLong())
+            exchange.responseBody.use { it.write(respBytes) }
+        }
+        server.start()
+
+        val tempImg = File(context.cacheDir, "cloud_photo.jpg").apply {
+            writeBytes(ByteArray(40 * 1024) { 0x2A })
+        }
+        val tempVid = File(context.cacheDir, "cloud_video.mp4").apply {
+            writeBytes(ByteArray(80 * 1024) { 0x3B })
+        }
+
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val cloudManager = VideoUploadManager(
+                context = context,
+                cloudNameOverride = "\"demo_cloud\"",
+                uploadPresetOverride = " videoearn_unsigned ",
+                cloudinaryBaseUrlOverride = baseUrl
+            )
+            assertEquals(CloudinaryReadiness.CONFIGURED, cloudManager.checkCloudinaryReadiness())
+
+            // 1. Photo upload
+            val photoProgress = mutableListOf<Float>()
+            val photoRes = cloudManager.uploadMedia(Uri.fromFile(tempImg)) { pct, _, _, mode, type ->
+                photoProgress += pct
+                assertEquals(UploadStorageMode.CLOUDINARY_CLOUD, mode)
+                assertEquals(MediaType.IMAGE, type)
+            }
+            assertTrue("Expected photo upload success: ${photoRes.exceptionOrNull()}", photoRes.isSuccess)
+            val uploadedPhoto = photoRes.getOrThrow()
+            assertEquals("https://res.cloudinary.com/demo_cloud/image/upload/v1/dhaka_photo.jpg", uploadedPhoto.mediaUrl)
+            assertEquals(MediaType.IMAGE, uploadedPhoto.mediaType)
+            assertEquals(1f, photoProgress.last(), 0.001f)
+
+            // 2. Video upload
+            val videoProgress = mutableListOf<Float>()
+            val vidRes = cloudManager.uploadMedia(Uri.fromFile(tempVid)) { pct, _, _, mode, type ->
+                videoProgress += pct
+                assertEquals(UploadStorageMode.CLOUDINARY_CLOUD, mode)
+                assertEquals(MediaType.VIDEO, type)
+            }
+            assertTrue("Expected video upload success: ${vidRes.exceptionOrNull()}", vidRes.isSuccess)
+            val uploadedVid = vidRes.getOrThrow()
+            assertEquals("https://res.cloudinary.com/demo_cloud/video/upload/v1/dhaka_reel.mp4", uploadedVid.mediaUrl)
+            assertEquals(MediaType.VIDEO, uploadedVid.mediaType)
+            assertEquals(18, uploadedVid.durationSec)
+            assertEquals(1f, videoProgress.last(), 0.001f)
+
+            // Verify real endpoints and unsigned preset (no API secret sent)
+            assertEquals("/v1_1/demo_cloud/image/upload", capturedPaths[0])
+            assertEquals("/v1_1/demo_cloud/video/upload", capturedPaths[1])
+            assertTrue(capturedBodies[0].contains("name=\"upload_preset\""))
+            assertTrue(capturedBodies[0].contains("videoearn_unsigned"))
+            assertFalse(capturedBodies[0].contains("api_secret"))
+            assertTrue(capturedBodies[1].contains("videoearn_unsigned"))
+
+            // 3. Publish to Room & sync matching Firestore CloudVideoPost -> must NOT duplicate on Public Feed
+            val vidId = repo.publishVideo(
+                uid = uid,
+                caption = "Cloud reel",
+                mediaUrl = uploadedVid.mediaUrl,
+                visibility = VideoVisibility.PUBLIC,
+                storageMode = uploadedVid.mode,
+                durationSec = uploadedVid.durationSec,
+                fileSizeBytes = uploadedVid.fileSizeBytes,
+                mediaType = uploadedVid.mediaType,
+                title = "Sunset",
+                category = "Vlogs",
+                posterKey = "${VideoEarnRepository.CLOUD_POST_PREFIX}fs_post_101"
+            ).getOrThrow()
+            assertTrue(vidId > 0L)
+
+            repo.syncCloudPostsToCache(
+                listOf(
+                    CloudVideoPost(
+                        id = "fs_post_101",
+                        userId = uid,
+                        creatorName = "Creator BD",
+                        creatorHandle = "@creator",
+                        title = "Sunset",
+                        caption = "Cloud reel",
+                        category = "Vlogs",
+                        mediaUrl = uploadedVid.mediaUrl,
+                        mediaType = MediaType.VIDEO.key,
+                        durationSec = 18L,
+                        fileSizeBytes = uploadedVid.fileSizeBytes,
+                        visibility = VideoVisibility.PUBLIC.key,
+                        status = "ACTIVE",
+                        moderationStatus = ModerationStatus.APPROVED.key,
+                        createdAt = Timestamp.now()
+                    )
+                )
+            )
+            val matching = repo.observePublicFeedVideos().first().filter { it.videoUri == uploadedVid.mediaUrl }
+            assertEquals(1, matching.size)
+            assertEquals(UploadStorageMode.CLOUDINARY_CLOUD.key, matching.first().storageMode)
+        } finally {
+            tempImg.delete()
+            tempVid.delete()
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `cloudinary http 400 signed preset rejection maps to actionable unsigned guidance`() = runTest {
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { exchange ->
+            exchange.requestBody.readBytes()
+            val errJson = """{"error":{"message":"Upload preset must be whitelisted for unsigned uploads."}}""".toByteArray(Charsets.UTF_8)
+            exchange.responseHeaders.add("Content-Type", "application/json")
+            exchange.sendResponseHeaders(400, errJson.size.toLong())
+            exchange.responseBody.use { it.write(errJson) }
+        }
+        server.start()
+
+        val tempVid = File(context.cacheDir, "preset_err_vid.mp4").apply {
+            writeBytes(ByteArray(32 * 1024) { 0x1F })
+        }
+
+        try {
+            val baseUrl = "http://127.0.0.1:${server.address.port}"
+            val cloudManager = VideoUploadManager(
+                context = context,
+                cloudNameOverride = "demo_cloud",
+                uploadPresetOverride = "signed_preset_name",
+                cloudinaryBaseUrlOverride = baseUrl
+            )
+            val res = cloudManager.uploadMedia(Uri.fromFile(tempVid)) { _, _, _, _, _ -> }
+            assertTrue(res.isFailure)
+            val err = res.exceptionOrNull() as? VideoUploadException
+            assertNotNull(err)
+            assertEquals(UploadErrorCode.CLOUDINARY_CONFIG_INVALID, err?.code)
+            assertTrue(err!!.detail.contains("Unsigned"))
+            assertTrue(err.detail.contains("signed_preset_name"))
+            assertTrue(err.detail.contains("HTTP 400"))
+        } finally {
+            tempVid.delete()
+            server.stop(0)
+        }
     }
 }
