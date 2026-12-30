@@ -498,8 +498,12 @@ jobs:
           padded = core + ("=" * ((-len(core)) % 4))
           try:
               data = base64.b64decode(padded, validate=True)
-          except Exception as exc:
-              fail_rel("INVALID_RELEASE_BASE64", f"KEYSTORE_BASE64 is invalid Base64 ({exc}).")
+          except Exception as exc_strict:
+              try:
+                  data = base64.b64decode(padded, validate=False)
+                  print(f"::warning::[RELAXED_BASE64] Strict base64 validation failed ({exc_strict}); decoded successfully with relaxed validation.")
+              except Exception as exc_all:
+                  fail_rel("INVALID_RELEASE_BASE64", f"KEYSTORE_BASE64 is invalid Base64 ({exc_all}).")
 
           jks_path = pathlib.Path("my-upload-key.jks")
           jks_path.write_bytes(data)
