@@ -511,14 +511,37 @@ jobs:
 
           env = os.environ.copy()
           env["LC_ALL"] = "C"
-          # Inspect the ACTUAL keystore entries (do not assume alias 'upload').
-          res = subprocess.run(
-              ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "STORE_PASSWORD"],
-              capture_output=True, text=True, env=env,
-          )
-          if res.returncode != 0:
-              err_line = next((ln.strip() for ln in (res.stderr or res.stdout).splitlines() if ln.strip()), "unknown keytool error")
-              fail_rel("RELEASE_KEYTOOL_FAILED", f"Release keystore verification failed (exit {res.returncode}): {err_line[:180]}")
+          # Inspect the ACTUAL keystore entries with password fallback (STORE_PASSWORD vs KEY_PASSWORD).
+          spw = os.environ.get("STORE_PASSWORD", "")
+          kpw = os.environ.get("KEY_PASSWORD", "")
+          passwords_to_try = []
+          for p in [spw, kpw]:
+              if p is not None:
+                  if p not in passwords_to_try:
+                      passwords_to_try.append(p)
+                  s_p = p.strip()
+                  if s_p not in passwords_to_try:
+                      passwords_to_try.append(s_p)
+          if "" not in passwords_to_try:
+              passwords_to_try.append("")
+
+          res = None
+          used_spw = spw
+          for trial_pass in passwords_to_try:
+              env_trial = env.copy()
+              env_trial["_TRIAL_PASS"] = trial_pass
+              res = subprocess.run(
+                  ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "_TRIAL_PASS"],
+                  capture_output=True, text=True, env=env_trial,
+              )
+              if res.returncode == 0 and "keystore password was incorrect" not in res.stdout:
+                  used_spw = trial_pass
+                  break
+
+          if res is None or res.returncode != 0:
+              err_raw = (res.stderr or res.stdout or "").strip()
+              err_line = next((ln.strip() for ln in err_raw.splitlines() if ln.strip()), "keystore password was incorrect")
+              fail_rel("RELEASE_KEYTOOL_FAILED", f"Release keystore verification failed: {err_line[:180]}. Ensure STORE_PASSWORD and KEY_PASSWORD match your release keystore settings.")
 
           all_entries = parse_entries(res.stdout)
           priv_entries = [e for e in all_entries if e["type"] == "PrivateKeyEntry"]
