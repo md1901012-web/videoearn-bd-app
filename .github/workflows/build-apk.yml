@@ -596,15 +596,18 @@ jobs:
               if any(e["alias"].lower() == "upload" for e in all_entries if e["alias"] != orig_alias):
                   fail_rel("UPLOAD_ALIAS_COLLISION", "Keystore already contains a different entry named 'upload'; cannot map temporary CI alias safely.")
               
-              # Use the verified working password for changealias & post-map verification
+              # Use verified working store password and key password for changealias & post-map verification
               env_map = env.copy()
-              env_map["_VERIFIED_PASS"] = used_spw
+              env_map["_VERIFIED_STORE_PASS"] = used_spw
+              # Fallback key password to verified store pass if key pass is empty
+              kpw_to_use = kpw if kpw else used_spw
+              env_map["_VERIFIED_KEY_PASS"] = kpw_to_use
               ch = subprocess.run(
                   [
                       "keytool", "-changealias",
                       "-keystore", str(jks_path),
-                      "-storepass:env", "_VERIFIED_PASS",
-                      "-keypass:env", "_VERIFIED_PASS",
+                      "-storepass:env", "_VERIFIED_STORE_PASS",
+                      "-keypass:env", "_VERIFIED_KEY_PASS",
                       "-alias", orig_alias,
                       "-destalias", "upload",
                   ],
@@ -614,7 +617,7 @@ jobs:
                   err_line = next((ln.strip() for ln in (ch.stderr or ch.stdout).splitlines() if ln.strip()), "unknown keytool error")
                   fail_rel("RELEASE_ALIAS_MAP_FAILED", f"Failed to map temporary CI copy alias '{orig_alias}' -> 'upload': {err_line[:180]}")
               chk = subprocess.run(
-                  ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "_VERIFIED_PASS", "-alias", "upload"],
+                  ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "_VERIFIED_STORE_PASS", "-alias", "upload"],
                   capture_output=True, text=True, env=env_map,
               )
               if chk.returncode != 0:
