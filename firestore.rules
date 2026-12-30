@@ -10,6 +10,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.admin == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -129,13 +133,18 @@ service cloud.firestore {
              data.moderationStatus == 'APPROVED';
     }
 
+    function canAccessParentPost(postId) {
+      let post = get(/databases/$(database)/documents/posts/$(postId)).data;
+      return isPublicApprovedPost(post) || post.userId == request.auth.uid;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
 
     match /users/{userId} {
       allow get: if isSignedIn();
-      allow list: if false;
+      allow list: if isAdmin();
 
       allow create: if isOwner(userId) && isValidUserCreate(request.resource.data, userId);
       allow update: if isOwner(userId) && isValidUserUpdate(request.resource.data, resource.data);
@@ -165,8 +174,9 @@ service cloud.firestore {
       allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
 
       match /likes/{likeUserId} {
-        allow get, list: if isSignedIn();
+        allow get, list: if isSignedIn() && canAccessParentPost(postId);
         allow create: if isOwner(likeUserId) &&
+                         canAccessParentPost(postId) &&
                          request.resource.data.keys().hasAll(['userId', 'createdAt']) &&
                          request.resource.data.keys().hasOnly(['userId', 'createdAt']) &&
                          request.resource.data.userId == request.auth.uid &&
@@ -175,8 +185,9 @@ service cloud.firestore {
       }
 
       match /comments/{commentId} {
-        allow get, list: if isSignedIn();
+        allow get, list: if isSignedIn() && canAccessParentPost(postId);
         allow create: if isSignedIn() &&
+                         canAccessParentPost(postId) &&
                          request.resource.data.keys().hasAll(['userId', 'authorName', 'authorHandle', 'text', 'createdAt']) &&
                          request.resource.data.keys().hasOnly(['userId', 'authorName', 'authorHandle', 'text', 'createdAt']) &&
                          request.resource.data.userId == request.auth.uid &&
@@ -186,6 +197,66 @@ service cloud.firestore {
                          isRecentTimestamp(request.resource.data.createdAt);
         allow delete: if isSignedIn() && resource.data.userId == request.auth.uid;
       }
+    }
+
+    // --- Financial & Admin Collections (Zero-Trust: ALL client writes blocked) ---
+
+    match /wallets/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /ledger_entries/{entryId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /withdrawals/{reqId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /ad_revenue_batches/{batchId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /owner_ledger/{entryId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /owner_summary/{docId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /viewer_ledger/{txId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /creator_ledger/{txId} {
+      allow get, list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create, update, delete: if false;
+    }
+
+    match /admin_audit_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /idempotency_keys/{keyId} {
+      allow read, write: if false;
+    }
+
+    match /used_trx_ids/{trxId} {
+      allow read, write: if false;
+    }
+
+    match /admob_ssv_events/{transactionId} {
+      allow read, write: if false;
     }
   }
 }

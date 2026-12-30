@@ -23,10 +23,63 @@ import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
+ * Classifies AdMob Rewarded Ad unit configuration so debug builds never serve
+ * production ads and release builds never fake ad units or silently fall back.
+ */
+enum class AdUnitMode(val key: String) {
+    TEST_UNIT("TEST_UNIT"),
+    PRODUCTION_UNIT("PRODUCTION_UNIT"),
+    PENDING_SETUP("PENDING_SETUP")
+}
+
+object AdUnitPolicy {
+    const val GOOGLE_TEST_PUBLISHER_ID = "3940256099942544"
+    const val GOOGLE_TEST_REWARDED_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+    private val AD_UNIT_REGEX = Regex("^ca-app-pub-(\\d{16})/(\\d{10})$")
+
+    data class Resolution(
+        val mode: AdUnitMode,
+        val effectiveUnitId: String,
+        val isTestUnit: Boolean
+    )
+
+    fun classify(rawAdUnitId: String, isDebugBuild: Boolean): Resolution {
+        if (isDebugBuild) {
+            return Resolution(
+                mode = AdUnitMode.TEST_UNIT,
+                effectiveUnitId = GOOGLE_TEST_REWARDED_UNIT_ID,
+                isTestUnit = true
+            )
+        }
+        val clean = rawAdUnitId.trim()
+        val match = AD_UNIT_REGEX.matchEntire(clean)
+            ?: return Resolution(
+                mode = AdUnitMode.PENDING_SETUP,
+                effectiveUnitId = "",
+                isTestUnit = false
+            )
+        val publisherId = match.groupValues[1]
+        if (publisherId == GOOGLE_TEST_PUBLISHER_ID) {
+            return Resolution(
+                mode = AdUnitMode.TEST_UNIT,
+                effectiveUnitId = clean,
+                isTestUnit = true
+            )
+        }
+        return Resolution(
+            mode = AdUnitMode.PRODUCTION_UNIT,
+            effectiveUnitId = clean,
+            isTestUnit = false
+        )
+    }
+}
+
+/**
  * Integrates the real Google Mobile Ads SDK (RewardedAd) with Server-Side Verification (SSV)
  * metadata so live ad networks can verify every reward server-side.
  *
- * Defaults to Google's official public test ad unit ID when no production ID is configured.
+ * Strictly separates Test Ad Units (debug/preview) from Production Ad Units (release).
+ * Fails closed to PENDING_SETUP in release when no valid live ad unit ID is configured.
  */
 class AdNetworkManager(private val context: Context) {
 
@@ -41,8 +94,14 @@ class AdNetworkManager(private val context: Context) {
     @Volatile
     private var pendingLoadRequest: Pair<String, String>? = null
 
-    val adUnitId: String = BuildConfig.ADMOB_REWARDED_AD_UNIT_ID
-    val isUsingTestAdUnit: Boolean = adUnitId == GOOGLE_TEST_REWARDED_UNIT_ID
+    private val resolution = AdUnitPolicy.classify(
+        rawAdUnitId = BuildConfig.ADMOB_REWARDED_AD_UNIT_ID,
+        isDebugBuild = BuildConfig.DEBUG
+    )
+    val adUnitMode: AdUnitMode = resolution.mode
+    val adUnitId: String = resolution.effectiveUnitId
+    val isUsingTestAdUnit: Boolean = resolution.isTestUnit
+    val isPendingSetup: Boolean = resolution.mode == AdUnitMode.PENDING_SETUP
 
     fun initialize() {
         if (sdkReady || !initializing.compareAndSet(false, true)) return
@@ -67,6 +126,10 @@ class AdNetworkManager(private val context: Context) {
     }
 
     fun loadRewardedAd(userId: String, nonce: String) {
+        if (isPendingSetup || adUnitId.isBlank()) {
+            _adState.value = AdState.Error("AdMob live ad unit is Pending Setup.")
+            return
+        }
         if (_adState.value is AdState.Loading || rewardedAd != null) return
         if (!sdkReady) {
             pendingLoadRequest = userId to nonce
@@ -79,6 +142,10 @@ class AdNetworkManager(private val context: Context) {
     }
 
     private fun performLoadRewardedAd(userId: String, nonce: String) {
+        if (isPendingSetup || adUnitId.isBlank()) {
+            _adState.value = AdState.Error("AdMob live ad unit is Pending Setup.")
+            return
+        }
         if (_adState.value is AdState.Loading || rewardedAd != null) return
         _adState.value = AdState.Loading
         val request = AdRequest.Builder().build()
@@ -120,12 +187,17 @@ class AdNetworkManager(private val context: Context) {
         onDismissed: () -> Unit,
         onUnavailable: (String) -> Unit
     ) {
+        if (isPendingSetup || adUnitId.isBlank()) {
+            onUnavailable("Pending Setup: Approved production AdMob unit is not configured.")
+            return
+        }
         val ad = rewardedAd
         if (ad == null) {
             onUnavailable("Ad is not ready yet. Loading now — please try again shortly.")
             loadRewardedAd(userId, nonce)
             return
         }
+        val rewardGrantedOnce = AtomicBoolean(false)
         val ssvOptions = ServerSideVerificationOptions.Builder()
             .setUserId(userId)
             .setCustomData(nonce)
@@ -149,13 +221,16 @@ class AdNetworkManager(private val context: Context) {
                 onUnavailable(adError.message)
             }
         }
+        // Only grant points inside Google's official completion callback, at most once per impression.
         ad.show(activity) { rewardItem ->
-            onEarnedReward(rewardItem.amount, rewardItem.type)
+            if (rewardGrantedOnce.compareAndSet(false, true)) {
+                onEarnedReward(rewardItem.amount, rewardItem.type)
+            }
         }
     }
 
     companion object {
         private const val TAG = "AdNetworkManager"
-        const val GOOGLE_TEST_REWARDED_UNIT_ID = "ca-app-pub-3940256099942544/5224354917"
+        const val GOOGLE_TEST_REWARDED_UNIT_ID = AdUnitPolicy.GOOGLE_TEST_REWARDED_UNIT_ID
     }
 }

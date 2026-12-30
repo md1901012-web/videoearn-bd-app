@@ -38,36 +38,68 @@ data class PayoutRequestPayload(
     val accountNumber: String,
     val coinsRequested: Long,
     val bdtAmount: Double,
-    val referenceId: String
+    val referenceId: String,
+    val idempotencyKey: String
 )
 
 @JsonClass(generateAdapter = true)
 data class PayoutResponse(
     val accepted: Boolean,
+    val duplicate: Boolean = false,
     val status: String,
+    val payoutMode: String = "",
     val providerReference: String? = null,
     val message: String = ""
 )
 
+@JsonClass(generateAdapter = true)
+data class ServerWalletSnapshot(
+    val uid: String = "",
+    val availableCoins: Long = 0L,
+    val pendingCoins: Long = 0L,
+    val lifetimeEarnedCoins: Long = 0L
+)
+
+@JsonClass(generateAdapter = true)
+data class WalletMeResponse(
+    val ok: Boolean = false,
+    val wallet: ServerWalletSnapshot = ServerWalletSnapshot()
+)
+
 interface RewardBackendApi {
+    @retrofit2.http.GET("v1/wallet/me")
+    suspend fun getMyWallet(
+        @retrofit2.http.Header("Authorization") bearerToken: String
+    ): WalletMeResponse
+
     @POST("v1/rewards/verify")
-    suspend fun verifyReward(@Body payload: VerifyRewardPayload): VerifyRewardResponse
+    suspend fun verifyReward(
+        @Body payload: VerifyRewardPayload,
+        @retrofit2.http.Header("Authorization") bearerToken: String = ""
+    ): VerifyRewardResponse
 
     @POST("v1/payouts/request")
-    suspend fun submitPayoutRequest(@Body payload: PayoutRequestPayload): PayoutResponse
+    suspend fun submitPayoutRequest(
+        @Body payload: PayoutRequestPayload,
+        @retrofit2.http.Header("Authorization") bearerToken: String,
+        @retrofit2.http.Header("X-Idempotency-Key") idempotencyKey: String
+    ): PayoutResponse
 }
 
 /**
  * Ready-to-wire HTTP client for server-side reward verification and payout dispatch.
  * Never fabricates server approvals or real money transfers when REWARD_BACKEND_BASE_URL is empty.
  */
-class RewardBackendClient {
+class RewardBackendClient(
+    private val injectedApi: RewardBackendApi? = null
+) {
     val baseUrl: String = BuildConfig.REWARD_BACKEND_BASE_URL.trim()
     val syncMode: BackendSyncMode =
-        if (baseUrl.startsWith("https://")) BackendSyncMode.BACKEND_CONFIGURED
+        if (injectedApi != null || baseUrl.startsWith("https://")) BackendSyncMode.BACKEND_CONFIGURED
         else BackendSyncMode.LOCAL_PREVIEW_ONLY
 
     val api: RewardBackendApi? by lazy {
+        if (injectedApi != null) return@lazy injectedApi
         if (syncMode != BackendSyncMode.BACKEND_CONFIGURED) return@lazy null
         val safeBase = if (baseUrl.endsWith("/")) baseUrl else "$baseUrl/"
         val logging = HttpLoggingInterceptor().apply {

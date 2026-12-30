@@ -38,6 +38,35 @@ class FirebaseCloudSyncRepository(private val db: FirebaseFirestore) {
     }
 
     /**
+     * Verifies server-assigned Firebase Custom Claim `admin == true` directly from the signed ID token.
+     * Never trusts client-side Room roles or editable Firestore profile fields.
+     * Fails closed (returns false) whenever unauthenticated or claim is absent/non-boolean.
+     */
+    suspend fun verifyAdminCustomClaim(forceRefresh: Boolean = false): Result<Boolean> {
+        val currentUser = auth.currentUser ?: return Result.success(false)
+        return try {
+            val tokenResult = currentUser.getIdToken(forceRefresh).await()
+            val isAdmin = tokenResult.claims["admin"] == true
+            Result.success(isAdmin)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun fetchIdToken(forceRefresh: Boolean = false): String {
+        val currentUser = auth.currentUser ?: return ""
+        return try {
+            currentUser.getIdToken(forceRefresh).await().token.orEmpty()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    /**
      * Ensures a user document exists in Firestore.
      * Returns Result.success(true) if the user document already existed (returning user),
      * or Result.success(false) if a brand-new profile document was just created.

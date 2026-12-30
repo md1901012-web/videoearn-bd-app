@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.filled.TrendingUp
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.CardGiftcard
@@ -35,7 +36,6 @@ import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.MonetizationOn
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -72,7 +72,9 @@ import com.example.data.local.RewardConfigEntity
 import com.example.data.local.WalletTransactionEntity
 import com.example.data.model.AdState
 import com.example.data.model.BackendSyncMode
+import com.example.data.model.AppLanguage
 import com.example.data.model.PaymentMethod
+import com.example.data.model.SeparatedEarningsSummary
 import com.example.data.model.TransactionType
 import com.example.data.model.WalletSummary
 import com.example.ui.components.BackendNoticeBanner
@@ -100,7 +102,9 @@ fun WalletScreen(
     onClaimDailyBonus: () -> Unit,
     onWatchRewardedAd: (Activity) -> Unit,
     onReloadAd: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    separatedEarnings: SeparatedEarningsSummary = SeparatedEarningsSummary(viewerNonCashPoints = summary.totalCoins),
+    isAdUnitPendingSetup: Boolean = false
 ) {
     val strings = LocalAppStrings.current
     val context = LocalContext.current
@@ -305,6 +309,119 @@ fun WalletScreen(
             }
         }
 
+        // Separated Viewer & Creator Earnings Ledgers (Owner AdMob revenue stays Admin-only)
+        item {
+            val isBn = strings.language == AppLanguage.BENGALI
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("separated_ledgers_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = if (isBn) "আলাদা আর্নিংস লেজার" else "Separated Earnings Ledgers",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    // Viewer Ledger (Non-Cash In-App Points per AdMob Policy)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(12.dp)
+                            .testTag("viewer_ledger_row"),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isBn) "ভিউয়ার লেজার (Non-Cash পয়েন্ট)" else "Viewer Ledger (Non-Cash Points)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "${separatedEarnings.viewerNonCashPoints} pts",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = GoldSecondaryDark
+                            )
+                        }
+                        Text(
+                            text = if (isBn)
+                                "Google AdMob নীতিমালা অনুযায়ী এই রিওয়ার্ড শুধু অ্যাপের ভেতরে ব্যবহারের জন্য (bKash/Nagad/Rocket ক্যাশে রূপান্তরযোগ্য নয়)।"
+                            else
+                                "In-app non-cash reward points only (not convertible to bKash/Nagad/Rocket cash per AdMob policy).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    // Creator Ledger (BDT Video Earnings — Pending Setup until live backend settlement)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                            .padding(12.dp)
+                            .testTag("creator_ledger_row"),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isBn) "ক্রিয়েটর লেজার (ভিডিও আয় — BDT)" else "Creator Ledger (Video Earnings — BDT)",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = formatBdt(separatedEarnings.creatorAvailableBdt),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isBn)
+                                    "পেন্ডিং সেটেলমেন্ট: ${formatBdt(separatedEarnings.creatorPendingBdt)}"
+                                else
+                                    "Pending settlement: ${formatBdt(separatedEarnings.creatorPendingBdt)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            StatusPill(statusKey = separatedEarnings.creatorMode)
+                        }
+                    }
+
+                    Text(
+                        text = if (isBn)
+                            "অ্যাপ মালিকের প্রকৃত AdMob বিজ্ঞাপন আয় শুধুমাত্র যাচাইকৃত Admin ড্যাশবোর্ডে সীমাবদ্ধ।"
+                        else
+                            "App Owner AdMob revenue is strictly restricted to the verified Admin Console.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
         // Daily Coin-to-BDT Conversion & Payout Progress Card
         item {
             Card(
@@ -327,7 +444,7 @@ fun WalletScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Filled.TrendingUp,
+                                imageVector = Icons.AutoMirrored.Filled.TrendingUp,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary
                             )
@@ -379,7 +496,7 @@ fun WalletScreen(
                         CapMiniCard(
                             title = strings.watchAdBoost,
                             value = "${summary.todayAdsRewarded}/${summary.dailyAdCap}",
-                            sub = "+${config.adRewardCoins} coins/ad",
+                            sub = "+${config.adRewardCoins} pts (non-cash)",
                             modifier = Modifier.weight(1f)
                         )
                         CapMiniCard(
@@ -495,6 +612,7 @@ fun WalletScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val isBn = strings.language == AppLanguage.BENGALI
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -522,7 +640,41 @@ fun WalletScreen(
                             )
                         }
                     }
-                    if (isUsingTestAdUnit) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBn)
+                                "শুধু Non-Cash ইন-অ্যাপ পয়েন্ট (bKash/Nagad/Rocket ক্যাশ নয়)।"
+                            else
+                                "Non-Cash in-app points only (never redeemable for cash/MFS).",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("admob_non_cash_policy_notice")
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        StatusPill(
+                            statusKey = when {
+                                isAdUnitPendingSetup -> "PENDING_SETUP"
+                                isUsingTestAdUnit -> "TEST_UNIT"
+                                else -> "SSV_ACTIVE"
+                            }
+                        )
+                    }
+                    if (isAdUnitPendingSetup) {
+                        Text(
+                            text = if (isBn)
+                                "Pending Setup: অনুমোদিত প্রোডাকশন AdMob অ্যাড ইউনিট এখনো সেট করা হয়নি। কোনো ভুয়া বিজ্ঞাপন বা ভুয়া আয় দেখানো হয় না।"
+                            else
+                                "Pending Setup: Approved production AdMob ad unit is not configured yet. No fake ads or fake revenue are shown.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = StatusDanger
+                        )
+                    } else if (isUsingTestAdUnit) {
                         Text(
                             text = strings.adTestNotice,
                             style = MaterialTheme.typography.bodySmall,
@@ -531,7 +683,7 @@ fun WalletScreen(
                     }
                     Button(
                         onClick = { (context as? Activity)?.let(onWatchRewardedAd) },
-                        enabled = config.adsEnabled && adState !is AdState.Loading,
+                        enabled = config.adsEnabled && !isAdUnitPendingSetup && adState !is AdState.Loading,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = GoldSecondaryDark,
                             contentColor = Color(0xFF3A2800)
@@ -554,7 +706,7 @@ fun WalletScreen(
                             Icon(Icons.Filled.MonetizationOn, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(8.dp))
                             Text(
-                                text = "${strings.watchAdEarn} (+${config.adRewardCoins})",
+                                text = "${strings.watchAdEarn} (+${config.adRewardCoins} pts)",
                                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -730,14 +882,15 @@ private fun TransactionRow(tx: WalletTransactionEntity) {
                 StatusPill(statusKey = tx.status)
             }
             Spacer(Modifier.width(10.dp))
+            val isNonCashAd = tx.type == TransactionType.AD_REWARD.key
             Column(horizontalAlignment = Alignment.End) {
                 Text(
-                    text = (if (isPositive) "+" else "") + tx.coinsDelta.toString(),
+                    text = (if (isPositive) "+" else "") + tx.coinsDelta.toString() + if (isNonCashAd) " pts" else "",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = if (isPositive) StatusSuccess else StatusDanger
                 )
                 Text(
-                    text = formatBdt(tx.bdtEquivalent),
+                    text = if (isNonCashAd) "Non-Cash" else formatBdt(tx.bdtEquivalent),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

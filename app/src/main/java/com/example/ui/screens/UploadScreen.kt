@@ -98,6 +98,7 @@ fun UploadScreen(
     onBack: () -> Unit,
     onDoneNavigate: (VideoVisibility) -> Unit,
     onDismissError: () -> Unit,
+    isCloudinaryConfigured: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -115,8 +116,8 @@ fun UploadScreen(
     val isTerminalOverlay = isSuccess || uploadState is VideoUploadState.SentForReview || uploadState is VideoUploadState.Blocked
 
     BackHandler(enabled = !isUploading) {
-        if (isSuccess) {
-            onDoneNavigate((uploadState as VideoUploadState.Success).visibility)
+        if (uploadState is VideoUploadState.Success) {
+            onDoneNavigate(uploadState.visibility)
         } else {
             onBack()
         }
@@ -152,8 +153,8 @@ fun UploadScreen(
                 IconButton(
                     onClick = {
                         if (!isUploading) {
-                            if (isSuccess) {
-                                onDoneNavigate((uploadState as VideoUploadState.Success).visibility)
+                            if (uploadState is VideoUploadState.Success) {
+                                onDoneNavigate(uploadState.visibility)
                             } else {
                                 onBack()
                             }
@@ -284,6 +285,32 @@ fun UploadScreen(
                             )
                         }
                     }
+                }
+
+                // Honest Cloudinary Cloud Upload Connection Indicator
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("upload_storage_status_row"),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isBn = strings.language == AppLanguage.BENGALI
+                    Text(
+                        text = if (isCloudinaryConfigured) {
+                            if (isBn) "Cloudinary ক্লাউড আপলোড প্রস্তুত" else "Cloudinary Cloud Upload Ready"
+                        } else {
+                            if (isBn) "Pending Setup: Cloudinary সেট নেই (শুধু ফোনে সেভ হবে)"
+                            else "Pending Setup: Cloudinary not set (saves locally on this device)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    com.example.ui.components.StatusPill(
+                        statusKey = if (isCloudinaryConfigured) "APPROVED" else "PENDING_SETUP"
+                    )
                 }
 
                 // Optional Video Title Input

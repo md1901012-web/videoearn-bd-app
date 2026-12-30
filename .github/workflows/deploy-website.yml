@@ -1,0 +1,201 @@
+name: Deploy Official APK Website
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_run:
+    workflows: [ "Build & Release Android APK" ]
+    types: [ completed ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-videoearn-bd"
+  cancel-in-progress: false
+
+jobs:
+  build_and_deploy_site:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Prepare Static Site, SEO & Verified Release Metadata
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BASE_URL_RAW: ${{ steps.pages.outputs.base_url }}
+          GSC_TOKEN: ${{ vars.GOOGLE_SITE_VERIFICATION }}
+        run: |
+          rm -rf _site
+          mkdir -p _site
+          cp -r docs/. _site/
+          touch _site/.nojekyll
+
+          python3 - <<'PY'
+          import datetime, html, json, os, pathlib, re, urllib.request, urllib.error
+
+          site = pathlib.Path("_site")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          base_url = os.environ.get("BASE_URL_RAW", "").strip().rstrip("/")
+          if not base_url:
+              owner, name = repo.split("/", 1)
+              base_url = f"https://{owner}.github.io" if name.lower() == f"{owner.lower()}.github.io" else f"https://{owner}.github.io/{name}"
+          canonical_url = base_url + "/"
+          gsc_token = os.environ.get("GSC_TOKEN", "").strip()
+          gh_token = os.environ.get("GH_TOKEN", "").strip()
+
+          release_info = {
+              "status": "PENDING",
+              "appName": "VideoEarn BD",
+              "packageId": "com.aistudio.videoearnbd.vkrqzm",
+              "versionName": "1.3",
+              "versionCode": 4,
+              "minAndroid": "Android 7.0+ (API 24)",
+              "targetAndroid": "Android 17 (API 37)",
+              "signingVerified": False,
+              "apkType": "NONE",
+              "fileSizeBytes": 0,
+              "publishedAt": "",
+              "releaseTag": "",
+              "apkDownloadUrl": "",
+              "releasePageUrl": "",
+              "sha256Digest": "",
+              "apkFileSha256": "",
+              "verificationNote": "No verified Signed Release APK found on GitHub Releases yet."
+          }
+
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases/latest",
+              headers={
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "VideoEarnBD-Pages-Publisher",
+                  **({"Authorization": f"Bearer {gh_token}"} if gh_token else {}),
+              },
+          )
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  rel = json.loads(resp.read().decode("utf-8"))
+              assets = rel.get("assets") or []
+              apk_asset = next(
+                  (a for a in assets if a.get("name") == "VideoEarnBD.apk" and int(a.get("size") or 0) >= 1_000_000),
+                  None,
+              ) or next(
+                  (a for a in assets if str(a.get("name", "")).lower().endswith(".apk") and int(a.get("size") or 0) >= 1_000_000),
+                  None,
+              )
+              body = rel.get("body") or ""
+              is_debug = "Installable Debug-Signed APK" in body and "Signed Release APK" not in body
+              is_signed_release = "Signed Release APK" in body
+
+              if apk_asset and is_debug:
+                  release_info["status"] = "DEBUG_BLOCKED"
+                  release_info["apkType"] = "DEBUG"
+                  release_info["verificationNote"] = "Debug-signed APK blocked from public release download."
+              elif apk_asset and is_signed_release:
+                  ver_match = re.search(r"Version[^:]*:\s*`?([0-9]+\.[0-9]+(?:\.[0-9]+)?)\s*\((\d+)\)`?", body, re.I)
+                  sha_match = re.search(r"APK Signer SHA-256[^:]*:\s*`?([0-9A-Fa-f:]{32,})`?", body, re.I)
+                  dl_url = str(apk_asset.get("browser_download_url") or "")
+                  if dl_url.startswith("https://"):
+                      file_sha = ""
+                      try:
+                          import hashlib
+                          h = hashlib.sha256()
+                          dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "VideoEarnBD-Pages-Publisher"})
+                          with urllib.request.urlopen(dl_req, timeout=60) as dl_resp:
+                              while True:
+                                  chunk = dl_resp.read(1024 * 1024)
+                                  if not chunk:
+                                      break
+                                  h.update(chunk)
+                          file_sha = h.hexdigest().upper()
+                      except Exception as hash_exc:
+                          print(f"Could not compute APK file SHA-256 ({hash_exc}); continuing with signer SHA-256.")
+
+                      release_info.update({
+                          "status": "AVAILABLE",
+                          "signingVerified": True,
+                          "apkType": "Signed Release APK",
+                          "versionName": ver_match.group(1) if ver_match else "1.3",
+                          "versionCode": int(ver_match.group(2)) if ver_match else 4,
+                          "fileSizeBytes": int(apk_asset.get("size") or 0),
+                          "publishedAt": rel.get("published_at") or rel.get("created_at") or "",
+                          "releaseTag": rel.get("tag_name") or "latest",
+                          "apkDownloadUrl": dl_url,
+                          "releasePageUrl": rel.get("html_url") or "",
+                          "sha256Digest": sha_match.group(1).upper() if sha_match else "",
+                          "apkFileSha256": file_sha,
+                          "verificationNote": "Verified Signed Release APK published via GitHub Releases.",
+                      })
+          except urllib.error.HTTPError as e:
+              print(f"GitHub Releases lookup returned HTTP {e.code} (keeping status={release_info['status']}).")
+          except Exception as exc:
+              print(f"GitHub Releases lookup skipped ({exc}); keeping status={release_info['status']}.")
+
+          (site / "release-info.json").write_text(json.dumps(release_info, indent=2) + "\n", encoding="utf-8")
+
+          index_path = site / "index.html"
+          index_html = index_path.read_text(encoding="utf-8")
+          index_html = index_html.replace('<meta name="videoearn-repo" content="" />', f'<meta name="videoearn-repo" content="{html.escape(repo, quote=True)}" />')
+          index_html = index_html.replace('<link rel="canonical" href="./" />', f'<link rel="canonical" href="{html.escape(canonical_url, quote=True)}" />')
+          index_html = index_html.replace('<meta property="og:url" content="./" />', f'<meta property="og:url" content="{html.escape(canonical_url, quote=True)}" />')
+          index_html = index_html.replace('<meta property="og:image" content="./assets/og-cover.jpg" />', f'<meta property="og:image" content="{html.escape(canonical_url + "assets/og-cover.jpg", quote=True)}" />')
+          index_html = index_html.replace('<meta name="twitter:image" content="./assets/og-cover.jpg" />', f'<meta name="twitter:image" content="{html.escape(canonical_url + "assets/og-cover.jpg", quote=True)}" />')
+          if gsc_token:
+              index_html = index_html.replace(
+                  '<meta name="google-site-verification" content="" data-gsc-placeholder="true" />',
+                  f'<meta name="google-site-verification" content="{html.escape(gsc_token, quote=True)}" />',
+              )
+          index_path.write_text(index_html, encoding="utf-8")
+
+          today = datetime.date.today().isoformat()
+          (site / "sitemap.xml").write_text(
+              '<?xml version="1.0" encoding="UTF-8"?>\n'
+              '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+              '  <url>\n'
+              f'    <loc>{html.escape(canonical_url)}</loc>\n'
+              f'    <lastmod>{today}</lastmod>\n'
+              '    <changefreq>weekly</changefreq>\n'
+              '    <priority>1.0</priority>\n'
+              '  </url>\n'
+              '</urlset>\n',
+              encoding="utf-8",
+          )
+          (site / "robots.txt").write_text(
+              "User-agent: *\n"
+              "Allow: /\n\n"
+              f"Sitemap: {canonical_url}sitemap.xml\n",
+              encoding="utf-8",
+          )
+          print(f"Prepared Pages site for {canonical_url} (APK status={release_info['status']})")
+          PY
+
+      - name: Upload GitHub Pages Artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./_site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Write Website & SEO Summary
+        run: |
+          {
+            echo "### VideoEarn BD Public APK Website Deployed"
+            echo "- **Public HTTPS URL:** ${{ steps.deployment.outputs.page_url }}"
+            echo "- **Sitemap URL:** \`${{ steps.deployment.outputs.page_url }}sitemap.xml\`"
+            echo "- **Robots URL:** \`${{ steps.deployment.outputs.page_url }}robots.txt\`"
+          } >> "$GITHUB_STEP_SUMMARY"

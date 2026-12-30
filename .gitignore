@@ -20,6 +20,14 @@ debug.keystore.base64
 *.jks
 *.keystore
 *.keystore.base64
+*.jks.base64
+*.p12
+*.pfx
+*.b64
+.signing_env.sh
+.apk_verified.env
+KeyVerifier.java
+KeyVerifier.class
 .android-preview/
 *-debug.log
 /*.apk

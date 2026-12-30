@@ -1,6 +1,6 @@
 {
   "name": "VideoEarn BD",
-  "description": "Short-video social platform and BDT rewards app with Firebase Auth, Firestore, rewarded ads, wallet withdrawals via bKash, Nagad, and Rocket, referrals, Bengali & English support, and admin dashboard.",
+  "description": "Short-video social platform with Firebase Auth, Firestore, policy-compliant non-cash in-app points from rewarded ads, separate creator and owner ledgers, Pending Setup payout infrastructure, Bengali & English support, and admin dashboard.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

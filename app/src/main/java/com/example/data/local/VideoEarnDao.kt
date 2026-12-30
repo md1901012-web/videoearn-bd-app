@@ -96,8 +96,14 @@ interface VideoEarnDao {
     @Query("SELECT * FROM wallet_transactions WHERE userId = :userId ORDER BY createdAt DESC")
     fun observeTransactions(userId: String): Flow<List<WalletTransactionEntity>>
 
-    @Query("SELECT COALESCE(SUM(coinsDelta), 0) FROM wallet_transactions WHERE userId = :userId AND dayKey = :dayKey AND coinsDelta > 0 AND type != 'WITHDRAWAL_REFUND'")
+    @Query("SELECT COALESCE(SUM(coinsDelta), 0) FROM wallet_transactions WHERE userId = :userId AND dayKey = :dayKey AND coinsDelta > 0 AND type != 'WITHDRAWAL_REFUND' AND type != 'AD_REWARD'")
     fun observeTodayEarnedCoins(userId: String, dayKey: String): Flow<Long>
+
+    @Query("SELECT COALESCE(SUM(coinsDelta), 0) FROM wallet_transactions WHERE userId = :userId AND type = 'AD_REWARD' AND status != 'BLOCKED_FRAUD'")
+    fun observeTotalNonCashAdPoints(userId: String): Flow<Long>
+
+    @Query("SELECT COUNT(*) FROM wallet_transactions WHERE referenceId = :referenceId")
+    suspend fun countTransactionByReferenceId(referenceId: String): Int
 
     @Query("SELECT COUNT(*) FROM wallet_transactions WHERE userId = :userId AND dayKey = :dayKey AND type = :type AND status != 'BLOCKED_FRAUD'")
     fun observeTodayRewardCountByType(userId: String, dayKey: String, type: String): Flow<Int>
@@ -110,6 +116,9 @@ interface VideoEarnDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTransaction(tx: WalletTransactionEntity)
+
+    @Query("UPDATE wallet_transactions SET status = :status, description = :description WHERE referenceId = :referenceId AND type = 'WITHDRAWAL_REQUEST'")
+    suspend fun updateWithdrawalTransactionStatus(referenceId: String, status: String, description: String)
 
     // Withdrawals
     @Query("SELECT * FROM withdrawal_requests WHERE userId = :userId ORDER BY createdAt DESC")

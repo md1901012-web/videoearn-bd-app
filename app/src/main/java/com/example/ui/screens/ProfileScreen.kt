@@ -113,6 +113,7 @@ fun ProfileScreen(
     onUpdateProfile: (String, String) -> Unit,
     onSubmitAppeal: (AppealTargetType, Long?, String, String) -> Unit,
     onOpenAdmin: () -> Unit,
+    isAdminAuthorized: Boolean = false,
     userEmail: String? = null,
     avatarUri: String = "",
     authProviderLabel: String = "",
@@ -219,9 +220,9 @@ fun ProfileScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary
                 )
-                if (!user?.bio.isNullOrBlank()) {
+                if (user != null && user.bio.isNotBlank()) {
                     Text(
-                        text = user?.bio.orEmpty(),
+                        text = user.bio,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -246,9 +247,9 @@ fun ProfileScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            if (!user?.uid.isNullOrBlank()) {
+                            if (user != null && user.uid.isNotBlank()) {
                                 Text(
-                                    text = "UID: ${user?.uid?.take(12)}...",
+                                    text = "UID: ${user.uid.take(12)}...",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -391,9 +392,9 @@ fun ProfileScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (!user?.statusReason.isNullOrBlank()) {
+                        if (user != null && user.statusReason.isNotBlank()) {
                             Text(
-                                text = user?.statusReason.orEmpty(),
+                                text = user.statusReason,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = statusColor
                             )
@@ -521,40 +522,42 @@ fun ProfileScreen(
             }
         }
 
-        // Admin Console Entry
-        Card(
-            onClick = onOpenAdmin,
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            shape = RoundedCornerShape(18.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .testTag("open_admin_console_card")
-        ) {
-            Row(
+        // Admin Console Entry (strictly hidden unless server-verified Firebase Custom Claim admin == true)
+        if (isAdminAuthorized) {
+            Card(
+                onClick = onOpenAdmin,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(18.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    .testTag("open_admin_console_card")
             ) {
-                Icon(
-                    imageVector = Icons.Filled.AdminPanelSettings,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(28.dp)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = strings.adminConsoleBtn,
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AdminPanelSettings,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp)
                     )
-                    Text(
-                        text = "Users, videos, ads, reward rates & payout queue",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.adminConsoleBtn,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Users, videos, ads, reward rates & payout queue",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
                 }
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null)
             }
         }
 

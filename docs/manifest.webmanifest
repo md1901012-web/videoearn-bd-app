@@ -1,0 +1,27 @@
+{
+  "id": "./",
+  "name": "VideoEarn BD Official Portal",
+  "short_name": "VideoEarn BD Portal",
+  "description": "Official HTTPS website shortcut for downloading the signed VideoEarn BD Android APK (not a replacement for the native Android APK app).",
+  "lang": "bn",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#090D12",
+  "theme_color": "#1AD1A5",
+  "icons": [
+    {
+      "src": "./assets/favicon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./assets/logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

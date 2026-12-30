@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,7 +31,6 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Sms
@@ -63,13 +63,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import com.example.R
 import com.example.data.cloud.AuthDiagnostics
 import com.example.data.cloud.AuthMode
 import com.example.data.cloud.AuthProviderKind
@@ -260,23 +263,19 @@ fun AuthScreen(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // TikTok-inspired dual-glow app emblem
-            Box(contentAlignment = Alignment.Center) {
-                Box(
+            // Official VideoEarn BD app logo (exact untouched design, colors & 1:1 ratio)
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier.testTag("auth_official_logo")
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.videoearn_official_logo),
+                    contentDescription = "VideoEarn BD Official Logo",
+                    contentScale = ContentScale.Fit,
                     modifier = Modifier
-                        .size(76.dp)
-                        .clip(CircleShape)
-                        .background(EmeraldPrimaryDark.copy(alpha = 0.18f))
-                        .border(2.dp, EmeraldPrimaryDark.copy(alpha = 0.78f), CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = "VideoEarn BD",
-                        tint = EmeraldPrimaryDark,
-                        modifier = Modifier.size(42.dp)
-                    )
-                }
+                        .size(112.dp)
+                        .clip(RoundedCornerShape(22.dp))
+                )
             }
 
             Column(

@@ -78,6 +78,8 @@ data class WithdrawalSubmitFeedback(
     val referenceId: String? = null
 )
 
+enum class AdminAccessStatus { CHECKING, DENIED, AUTHORIZED }
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModel(
     private val repository: VideoEarnRepository,
@@ -89,8 +91,15 @@ class MainViewModel(
     val authEmail: String? = null,
     val authPhoneNumber: String? = null,
     val authPhotoUrl: String? = null,
-    val authProvider: AuthProviderKind = AuthProviderKind.GOOGLE
+    val authProvider: AuthProviderKind = AuthProviderKind.GOOGLE,
+    private val adminClaimVerifier: (suspend (forceRefresh: Boolean) -> Result<Boolean>)? = null
 ) : ViewModel() {
+
+    private val _adminAccessStatus = MutableStateFlow(AdminAccessStatus.DENIED)
+    val adminAccessStatus: StateFlow<AdminAccessStatus> = _adminAccessStatus.asStateFlow()
+    val isAdminAuthorized: StateFlow<Boolean> = _adminAccessStatus
+        .map { it == AdminAccessStatus.AUTHORIZED }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     private val _activeUid = MutableStateFlow<String?>(null)
     private val _cloudSyncError = MutableStateFlow<String?>(null)
@@ -288,7 +297,31 @@ class MainViewModel(
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), WalletSummary())
 
+    val isAdUnitPendingSetup: Boolean get() = adManager.isPendingSetup
+
+    val separatedEarnings: StateFlow<com.example.data.model.SeparatedEarningsSummary> =
+        _activeUid.filterNotNull()
+            .flatMapLatest { repository.observeTotalNonCashAdPoints(it) }
+            .map { nonCashPts ->
+                com.example.data.model.SeparatedEarningsSummary(
+                    viewerNonCashPoints = nonCashPts,
+                    creatorAvailablePaisa = 0L,
+                    creatorPendingPaisa = 0L,
+                    creatorMode = "PENDING_SETUP",
+                    ownerVerifiedRevenuePaisa = 0L,
+                    ownerCreatorPoolPaisa = 0L,
+                    ownerNetPaisa = 0L,
+                    ownerMode = "PENDING_SETUP"
+                )
+            }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                com.example.data.model.SeparatedEarningsSummary()
+            )
+
     init {
+        refreshAdminAccess(forceRefresh = false)
         viewModelScope.launch {
             val contactHint = authEmail?.takeIf { it.isNotBlank() } ?: authPhoneNumber.orEmpty()
             val uid = if (!authUid.isNullOrBlank()) {
@@ -415,8 +448,66 @@ class MainViewModel(
         _overlayScreen.value = OverlayScreen.Withdraw
     }
 
+    /**
+     * Checks server-signed Firebase ID token custom claim `admin == true`.
+     * Fails closed whenever unauthenticated, offline without verifier, or claim is missing.
+     * Local Room DB `user_profile.role` is NEVER consulted for authorization.
+     */
+    fun refreshAdminAccess(forceRefresh: Boolean = true, onVerified: ((Boolean) -> Unit)? = null) {
+        viewModelScope.launch {
+            val verifier = adminClaimVerifier ?: cloudSync?.let { sync ->
+                { force: Boolean -> sync.verifyAdminCustomClaim(force) }
+            }
+            if (verifier == null || authUid.isNullOrBlank()) {
+                _adminAccessStatus.value = AdminAccessStatus.DENIED
+                if (_overlayScreen.value is OverlayScreen.Admin) {
+                    _overlayScreen.value = OverlayScreen.None
+                }
+                onVerified?.invoke(false)
+                return@launch
+            }
+            _adminAccessStatus.value = AdminAccessStatus.CHECKING
+            val authorized = verifier(forceRefresh).getOrDefault(false)
+            _adminAccessStatus.value = if (authorized) AdminAccessStatus.AUTHORIZED else AdminAccessStatus.DENIED
+            if (!authorized && _overlayScreen.value is OverlayScreen.Admin) {
+                _overlayScreen.value = OverlayScreen.None
+            }
+            onVerified?.invoke(authorized)
+        }
+    }
+
+    private fun requireVerifiedAdmin(): Boolean {
+        if (_adminAccessStatus.value == AdminAccessStatus.AUTHORIZED) return true
+        _overlayScreen.value = OverlayScreen.None
+        emitToast(
+            if (language.value == AppLanguage.BENGALI)
+                "অ্যাক্সেস নিষিদ্ধ: শুধুমাত্র সার্ভার-যাচাইকৃত Admin এই কাজটি করতে পারবেন।"
+            else "Access denied: server-verified Admin claim required."
+        )
+        return false
+    }
+
     fun openAdminConsole() {
-        _overlayScreen.value = OverlayScreen.Admin
+        if (_adminAccessStatus.value != AdminAccessStatus.AUTHORIZED) {
+            emitToast(
+                if (language.value == AppLanguage.BENGALI)
+                    "অ্যাক্সেস নিষিদ্ধ: Admin অনুমতি নেই।"
+                else "Access denied: Admin privileges required."
+            )
+            return
+        }
+        refreshAdminAccess(forceRefresh = true) { verified ->
+            if (verified) {
+                _overlayScreen.value = OverlayScreen.Admin
+            } else {
+                _overlayScreen.value = OverlayScreen.None
+                emitToast(
+                    if (language.value == AppLanguage.BENGALI)
+                        "অ্যাক্সেস বাতিল: Firebase Admin ক্লেইম যাচাই ব্যর্থ হয়েছে।"
+                    else "Access denied: Firebase Admin claim verification failed."
+                )
+            }
+        }
     }
 
     fun closeOverlay() {
@@ -551,7 +642,12 @@ class MainViewModel(
             nonce = nonce,
             onEarnedReward = { _, _ ->
                 viewModelScope.launch {
-                    val outcome = repository.claimRewardedAd(uid, nonce, adManager.isUsingTestAdUnit)
+                    val outcome = repository.claimRewardedAd(
+                        uid = uid,
+                        adNonce = nonce,
+                        isTestAd = adManager.isUsingTestAdUnit,
+                        adCompleted = true
+                    )
                     emitToast(if (language.value == AppLanguage.BENGALI) outcome.messageBn else outcome.messageEn)
                 }
             },
@@ -567,7 +663,10 @@ class MainViewModel(
         adManager.loadRewardedAd(uid, repository.fraudEngine.generateReferenceId("AD"))
     }
 
+    private var cachedCloudUpload: Pair<String, com.example.data.upload.VideoUploadResult>? = null
+
     fun openUploadWithVideo(uri: Uri) {
+        if (cachedCloudUpload?.first != uri.toString()) cachedCloudUpload = null
         _pickedUploadVideoUri.value = uri
         _pickedMediaType.value = detectMediaTypeSafe(uri)
         _uploadState.value = VideoUploadState.Idle
@@ -576,6 +675,7 @@ class MainViewModel(
     }
 
     fun updatePickedVideo(uri: Uri) {
+        if (cachedCloudUpload?.first != uri.toString()) cachedCloudUpload = null
         _pickedUploadVideoUri.value = uri
         _pickedMediaType.value = detectMediaTypeSafe(uri)
         _uploadState.value = VideoUploadState.Idle
@@ -587,6 +687,7 @@ class MainViewModel(
 
     fun cancelUploadComposer() {
         if (_uploadState.value !is VideoUploadState.Uploading) {
+            cachedCloudUpload = null
             _pickedUploadVideoUri.value = null
             _uploadState.value = VideoUploadState.Idle
             _selectedTab.value = AppTab.Feed
@@ -598,6 +699,7 @@ class MainViewModel(
     }
 
     fun finishUploadAndNavigate(visibility: VideoVisibility) {
+        cachedCloudUpload = null
         _pickedUploadVideoUri.value = null
         _uploadState.value = VideoUploadState.Idle
         _selectedTab.value = if (visibility == VideoVisibility.PUBLIC) AppTab.Feed else AppTab.Profile
@@ -686,14 +788,28 @@ class MainViewModel(
             )
 
             // 4. Perform real byte upload / persistent local save with progress
-            val uploadOutcome = uploadManager.uploadMedia(uri) { progress, bytesSent, totalBytes, mode, mediaType ->
-                _uploadState.value = VideoUploadState.Uploading(
-                    progress = progress,
-                    bytesSent = bytesSent,
-                    totalBytes = totalBytes,
-                    mode = mode,
-                    mediaType = mediaType
-                )
+            // Reuse already-uploaded Cloudinary URL if a previous Firestore publish retry failed
+            val cachedForUri = cachedCloudUpload?.takeIf { it.first == uri.toString() }?.second
+            val uploadOutcome = if (cachedForUri != null) {
+                Result.success(cachedForUri)
+            } else {
+                uploadManager.uploadMedia(uri) { progress, bytesSent, totalBytes, mode, mediaType ->
+                    _uploadState.value = VideoUploadState.Uploading(
+                        progress = progress,
+                        bytesSent = bytesSent,
+                        totalBytes = totalBytes,
+                        mode = mode,
+                        mediaType = mediaType
+                    )
+                }.also { res ->
+                    val uploaded = res.getOrNull()
+                    if (uploaded != null &&
+                        uploaded.mode == UploadStorageMode.CLOUDINARY_CLOUD &&
+                        uploaded.mediaUrl.startsWith("https://")
+                    ) {
+                        cachedCloudUpload = uri.toString() to uploaded
+                    }
+                }
             }
             uploadOutcome
                 .onSuccess { result ->
@@ -745,6 +861,7 @@ class MainViewModel(
                         category = category,
                         posterKey = resolvedPosterKey
                     ).onSuccess { videoId ->
+                        cachedCloudUpload = null
                         if (moderation.status == ModerationStatus.PENDING_REVIEW) {
                             _uploadState.value = VideoUploadState.SentForReview(
                                 videoId = videoId,
@@ -804,23 +921,48 @@ class MainViewModel(
         }
     }
 
+    private val _isWithdrawalSubmitting = MutableStateFlow(false)
+    val isWithdrawalSubmitting: StateFlow<Boolean> = _isWithdrawalSubmitting.asStateFlow()
+
     fun submitWithdrawal(method: PaymentMethod, accountNumber: String, amountBdt: Double) {
         val uid = _activeUid.value ?: return
+        if (_isWithdrawalSubmitting.value) return
+        _isWithdrawalSubmitting.value = true
+        val idempotencyKey = "wd-${java.util.UUID.randomUUID()}"
         viewModelScope.launch {
-            repository.requestWithdrawal(uid, method, accountNumber, amountBdt)
-                .onSuccess { req ->
-                    val msg = if (language.value == AppLanguage.BENGALI)
-                        "অনুরোধ ${req.referenceId} 'যাচাই অপেক্ষমাণ' হিসেবে জমা হয়েছে।"
-                    else
-                        "Request ${req.referenceId} queued as Pending Verification."
-                    _withdrawalFeedback.value = WithdrawalSubmitFeedback(true, msg, req.referenceId)
-                    emitToast(msg)
-                }
-                .onFailure { err ->
-                    val msg = err.localizedMessage ?: "Unable to submit request."
-                    _withdrawalFeedback.value = WithdrawalSubmitFeedback(false, msg)
-                    emitToast(msg)
-                }
+            try {
+                val bearerToken = cloudSync?.fetchIdToken().orEmpty()
+                repository.requestWithdrawal(
+                    uid = uid,
+                    method = method,
+                    rawAccountNumber = accountNumber,
+                    bdtAmountInput = amountBdt,
+                    idempotencyKey = idempotencyKey,
+                    bearerIdToken = bearerToken
+                )
+                    .onSuccess { req ->
+                        val msg = if (req.status == com.example.data.model.WithdrawalStatus.PENDING_SETUP.key) {
+                            if (language.value == AppLanguage.BENGALI)
+                                "অনুরোধ ${req.referenceId} 'Pending Setup' হিসেবে সার্ভারে সংরক্ষিত হয়েছে (এখনো টাকা পাঠানো হয়নি)।"
+                            else
+                                "Request ${req.referenceId} saved on server as Pending Setup (no money sent yet)."
+                        } else {
+                            if (language.value == AppLanguage.BENGALI)
+                                "অনুরোধ ${req.referenceId} 'যাচাই অপেক্ষমাণ' হিসেবে সার্ভারে জমা হয়েছে।"
+                            else
+                                "Request ${req.referenceId} saved on server as Pending Verification."
+                        }
+                        _withdrawalFeedback.value = WithdrawalSubmitFeedback(true, msg, req.referenceId)
+                        emitToast(msg)
+                    }
+                    .onFailure { err ->
+                        val msg = err.localizedMessage ?: "Unable to submit request."
+                        _withdrawalFeedback.value = WithdrawalSubmitFeedback(false, msg)
+                        emitToast(msg)
+                    }
+            } finally {
+                _isWithdrawalSubmitting.value = false
+            }
         }
     }
 
@@ -1038,8 +1180,9 @@ class MainViewModel(
         }
     }
 
-    // Admin actions
+    // Admin actions (strictly guarded by server-verified Firebase Custom Claim `admin == true`)
     fun adminApproveWithdrawal(id: Long, trxId: String, note: String = "") {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminReviewWithdrawal(id, true, note, trxId)
                 .onSuccess {
@@ -1055,6 +1198,7 @@ class MainViewModel(
     }
 
     fun adminRejectWithdrawal(id: Long, note: String = "") {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminReviewWithdrawal(id, false, note, "")
                 .onSuccess {
@@ -1070,14 +1214,17 @@ class MainViewModel(
     }
 
     fun adminToggleVideoReward(videoId: Long) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch { repository.adminToggleVideoRewardEligibility(videoId) }
     }
 
     fun adminToggleVideoVisibility(videoId: Long) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch { repository.adminToggleVideoStatus(videoId) }
     }
 
     fun adminDeleteVideo(videoId: Long) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             val cloudId = repository.getVideo(videoId)?.let { VideoEarnRepository.extractCloudPostId(it.posterKey) }
             repository.adminDeleteVideo(videoId)
@@ -1088,10 +1235,12 @@ class MainViewModel(
     }
 
     fun adminToggleUserSuspension(uid: String) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch { repository.adminToggleUserSuspension(uid) }
     }
 
     fun adminSetUserAccountStatus(uid: String, status: AccountStatus, reason: String) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminSetAccountStatus(uid, status, reason)
             emitToast(
@@ -1102,6 +1251,7 @@ class MainViewModel(
     }
 
     fun adminApproveReviewPost(videoId: Long) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminApproveReviewPost(videoId)
             emitToast(
@@ -1112,6 +1262,7 @@ class MainViewModel(
     }
 
     fun adminBlockReviewPost(videoId: Long, reason: String) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminBlockReviewPost(videoId, reason)
             emitToast(
@@ -1122,6 +1273,7 @@ class MainViewModel(
     }
 
     fun adminResolveAppeal(appealId: Long, accept: Boolean, note: String) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminResolveAppeal(appealId, accept, note)
             emitToast(
@@ -1132,6 +1284,7 @@ class MainViewModel(
     }
 
     fun adminSaveConfig(config: RewardConfigEntity) {
+        if (!requireVerifiedAdmin()) return
         viewModelScope.launch {
             repository.adminUpdateRewardConfig(config)
             emitToast(

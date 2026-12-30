@@ -81,7 +81,7 @@ abstract class VideoEarnDatabase : RoomDatabase() {
                     context.applicationContext,
                     VideoEarnDatabase::class.java,
                     "videoearn_bd.db"
-                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                ).addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).fallbackToDestructiveMigration(true).build().also { INSTANCE = it }
             }
         }
     }

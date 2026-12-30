@@ -1,0 +1,19 @@
+{
+  "status": "PENDING",
+  "appName": "VideoEarn BD",
+  "packageId": "com.aistudio.videoearnbd.vkrqzm",
+  "versionName": "1.3",
+  "versionCode": 4,
+  "minAndroid": "Android 7.0+ (API 24)",
+  "targetAndroid": "Android 17 (API 37)",
+  "signingVerified": false,
+  "apkType": "NONE",
+  "fileSizeBytes": 0,
+  "publishedAt": "",
+  "releaseTag": "",
+  "apkDownloadUrl": "",
+  "releasePageUrl": "",
+  "sha256Digest": "",
+  "apkFileSha256": "",
+  "verificationNote": "No verified Signed Release APK has been published to GitHub Releases yet. No demo or fake APK link is provided."
+}

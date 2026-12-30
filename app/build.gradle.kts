@@ -24,11 +24,12 @@ android {
     // Google Mobile Ads official public test App ID for safe preview builds.
     // Replace with your live AdMob App ID before Play Store release.
     manifestPlaceholders["ADMOB_APP_ID"] =
-      System.getenv("ADMOB_APP_ID") ?: "ca-app-pub-3940256099942544~3347511713"
+      System.getenv("ADMOB_APP_ID")?.takeIf { it.isNotBlank() }
+        ?: "ca-app-pub-3940256099942544~3347511713"
     buildConfigField(
       "String",
       "ADMOB_REWARDED_AD_UNIT_ID",
-      "\"${System.getenv("ADMOB_REWARDED_AD_UNIT_ID") ?: "ca-app-pub-3940256099942544/5224354917"}\""
+      "\"${System.getenv("ADMOB_REWARDED_AD_UNIT_ID")?.takeIf { it.isNotBlank() } ?: "ca-app-pub-3940256099942544/5224354917"}\""
     )
     buildConfigField(
       "String",
@@ -204,8 +205,132 @@ val verifyFirebaseAndSigningIdentity by tasks.registering {
   }
 }
 
+// Hard guardrail for Release builds: require Firebase identity + real non-debug Release Keystore & signing env.
+val verifyFirebaseAndSigningIdentityRelease by tasks.registering {
+  group = "verification"
+  description = "Verifies Firebase config and requires a valid, non-debug Release Keystore before building release APK."
+  val gsFile = file("google-services.json")
+  val defaultKsFile = rootProject.file("my-upload-key.jks")
+  doLast {
+    val expectedPkg = "com.aistudio.videoearnbd.vkrqzm"
+    val expectedProjectId = "gen-lang-client-0692126933"
+    val expectedDebugSha1Norm = "9f55234e56d1791c88de6a2a28e564ac3031d502"
+
+    if (!gsFile.isFile) {
+      throw GradleException("MISSING app/google-services.json! Expected Firebase project: $expectedProjectId")
+    }
+    @Suppress("UNCHECKED_CAST")
+    val parsed = groovy.json.JsonSlurper().parse(gsFile) as Map<String, Any?>
+    @Suppress("UNCHECKED_CAST")
+    val projectInfo = parsed["project_info"] as? Map<String, Any?>
+    val actualProjectId = projectInfo?.get("project_id")?.toString().orEmpty()
+    if (actualProjectId != expectedProjectId) {
+      throw GradleException(
+        "WRONG FIREBASE PROJECT in app/google-services.json! Actual='$actualProjectId', Expected='$expectedProjectId'. " +
+          "Do NOT use regal-airship-jlhpf."
+      )
+    }
+    @Suppress("UNCHECKED_CAST")
+    val clients = (parsed["client"] as? List<Map<String, Any?>>).orEmpty()
+    val matchingClient = clients.firstOrNull { client ->
+      @Suppress("UNCHECKED_CAST")
+      val clientInfo = client["client_info"] as? Map<String, Any?>
+      @Suppress("UNCHECKED_CAST")
+      val androidInfo = clientInfo?.get("android_client_info") as? Map<String, Any?>
+      androidInfo?.get("package_name")?.toString() == expectedPkg
+    } ?: throw GradleException(
+      "WRONG PACKAGE in app/google-services.json! Expected package_name='$expectedPkg' inside project '$expectedProjectId'."
+    )
+    @Suppress("UNCHECKED_CAST")
+    val oauthClients = (matchingClient["oauth_client"] as? List<Map<String, Any?>>).orEmpty()
+    val hasWebClient = oauthClients.any { (it["client_type"] as? Number)?.toInt() == 3 }
+    if (!hasWebClient) {
+      throw GradleException("app/google-services.json is missing Web OAuth client (client_type=3) for project '$expectedProjectId'.")
+    }
+    val registeredSha1s = oauthClients.mapNotNull { client ->
+      if ((client["client_type"] as? Number)?.toInt() != 1) return@mapNotNull null
+      @Suppress("UNCHECKED_CAST")
+      val androidInfo = client["android_info"] as? Map<String, Any?>
+      androidInfo?.get("certificate_hash")?.toString()?.replace(":", "")?.lowercase()?.takeIf { it.isNotBlank() }
+    }
+
+    val keystorePath = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() } ?: defaultKsFile.absolutePath
+    val ksFile = File(keystorePath)
+    if (!ksFile.isFile || ksFile.length() == 0L) {
+      throw GradleException(
+        "MISSING RELEASE KEYSTORE: '$keystorePath' does not exist or is empty. " +
+          "Signed Release APK builds strictly require a real Release Keystore (my-upload-key.jks / KEYSTORE_PATH). " +
+          "Debug keystore fallback is forbidden."
+      )
+    }
+    val storePass = System.getenv("STORE_PASSWORD")
+    if (storePass.isNullOrBlank()) {
+      throw GradleException(
+        "MISSING STORE_PASSWORD: Release signing requires STORE_PASSWORD environment variable / secret."
+      )
+    }
+    val alias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "upload"
+    val keyPass = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: storePass
+    val storeType = System.getenv("STORE_TYPE")?.takeIf { it.isNotBlank() }
+
+    val ks = try {
+      if (storeType != null) {
+        KeyStore.getInstance(storeType).apply {
+          ksFile.inputStream().use { input -> load(input, storePass.toCharArray()) }
+        }
+      } else {
+        KeyStore.getInstance(ksFile, storePass.toCharArray())
+      }
+    } catch (e: Exception) {
+      throw GradleException(
+        "INVALID RELEASE KEYSTORE OR PASSWORD: Failed to open '$keystorePath' (${e.javaClass.simpleName}). " +
+          "Verify STORE_PASSWORD and STORE_TYPE without committing secrets."
+      )
+    }
+
+    if (!ks.isKeyEntry(alias)) {
+      throw GradleException(
+        "INVALID RELEASE KEY_ALIAS: Alias '$alias' was not found as a PrivateKeyEntry in '$keystorePath'."
+      )
+    }
+    try {
+      ks.getKey(alias, keyPass.toCharArray())
+        ?: throw GradleException("Private key entry for alias '$alias' returned null.")
+    } catch (e: GradleException) {
+      throw e
+    } catch (e: Exception) {
+      throw GradleException(
+        "INVALID RELEASE KEY_PASSWORD: Could not unlock private key for alias '$alias' (${e.javaClass.simpleName})."
+      )
+    }
+
+    val cert = ks.getCertificate(alias)
+      ?: throw GradleException("Release keystore alias '$alias' has no certificate attached.")
+    val actualSha1Norm = MessageDigest.getInstance("SHA-1")
+      .digest(cert.encoded)
+      .joinToString("") { b -> "%02x".format(b) }
+    if (actualSha1Norm == expectedDebugSha1Norm) {
+      throw GradleException(
+        "DEBUG KEYSTORE REJECTED: Release signing keystore matches the Android Debug SHA-1! " +
+          "You must provide a real private Release Keystore."
+      )
+    }
+    if (actualSha1Norm !in registeredSha1s) {
+      val actualColon = actualSha1Norm.chunked(2).joinToString(":") { it.uppercase() }
+      org.gradle.api.logging.Logging.getLogger("verifyRelease").warn(
+        "WARNING: Release Keystore SHA-1 ($actualColon) is not yet listed in app/google-services.json. " +
+          "Add it to Firebase Console (gen-lang-client-0692126933) so Google Sign-In works in the signed release APK."
+      )
+    }
+  }
+}
+
 tasks.matching { it.name == "preDebugBuild" }.configureEach {
   dependsOn(verifyFirebaseAndSigningIdentity)
+}
+
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+  dependsOn(verifyFirebaseAndSigningIdentityRelease)
 }
 
 // Some unused dependencies are commented out below instead of being removed.

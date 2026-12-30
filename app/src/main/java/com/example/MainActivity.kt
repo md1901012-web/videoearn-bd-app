@@ -303,12 +303,15 @@ private fun VideoEarnRoot(
     val activeComments by vm.activeComments.collectAsStateWithLifecycle()
     val activeCommentVideoId by vm.activeCommentVideoId.collectAsStateWithLifecycle()
     val walletSummary by vm.walletSummary.collectAsStateWithLifecycle()
+    val separatedEarnings by vm.separatedEarnings.collectAsStateWithLifecycle()
     val adState by vm.adState.collectAsStateWithLifecycle()
     val withdrawalFeedback by vm.withdrawalFeedback.collectAsStateWithLifecycle()
     val pickedUploadVideoUri by vm.pickedUploadVideoUri.collectAsStateWithLifecycle()
     val pickedMediaType by vm.pickedMediaType.collectAsStateWithLifecycle()
     val uploadState by vm.uploadState.collectAsStateWithLifecycle()
     val cloudSyncError by vm.cloudSyncError.collectAsStateWithLifecycle()
+    val isAdminAuthorized by vm.isAdminAuthorized.collectAsStateWithLifecycle()
+    val isWithdrawalSubmitting by vm.isWithdrawalSubmitting.collectAsStateWithLifecycle()
 
     val strings = remember(language) { stringsFor(language) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -369,7 +372,9 @@ private fun VideoEarnRoot(
                             onSubmit = { method, account, amount ->
                                 vm.submitWithdrawal(method, account, amount)
                             },
-                            onClearFeedback = { vm.clearWithdrawalFeedback() }
+                            onClearFeedback = { vm.clearWithdrawalFeedback() },
+                            backendSyncMode = vm.backendSyncMode,
+                            isSubmitting = isWithdrawalSubmitting
                         )
                         is OverlayScreen.Admin -> AdminDashboardScreen(
                             users = allUsers,
@@ -390,7 +395,8 @@ private fun VideoEarnRoot(
                             onResolveAppeal = { id, accept, note -> vm.adminResolveAppeal(id, accept, note) },
                             onSetUserAccountStatus = { uid, status, reason -> vm.adminSetUserAccountStatus(uid, status, reason) },
                             onToggleUserSuspension = { vm.adminToggleUserSuspension(it) },
-                            onSaveConfig = { vm.adminSaveConfig(it) }
+                            onSaveConfig = { vm.adminSaveConfig(it) },
+                            isAdminAuthorized = isAdminAuthorized
                         )
                         is OverlayScreen.None -> Crossfade(targetState = selectedTab, label = "tabCrossfade") { tab ->
                             when (tab) {
@@ -428,7 +434,9 @@ private fun VideoEarnRoot(
                                     onOpenWithdraw = { vm.openWithdrawScreen() },
                                     onClaimDailyBonus = { vm.claimDailyBonus() },
                                     onWatchRewardedAd = { activity -> vm.watchRewardedAd(activity) },
-                                    onReloadAd = { vm.reloadRewardedAd() }
+                                    onReloadAd = { vm.reloadRewardedAd() },
+                                    separatedEarnings = separatedEarnings,
+                                    isAdUnitPendingSetup = vm.isAdUnitPendingSetup
                                 )
                                 is AppTab.Upload -> UploadScreen(
                                     pickedVideoUri = pickedUploadVideoUri,
@@ -443,7 +451,8 @@ private fun VideoEarnRoot(
                                     },
                                     onBack = { vm.cancelUploadComposer() },
                                     onDoneNavigate = { visibility -> vm.finishUploadAndNavigate(visibility) },
-                                    onDismissError = { vm.resetUploadState() }
+                                    onDismissError = { vm.resetUploadState() },
+                                    isCloudinaryConfigured = vm.isCloudinaryConfigured
                                 )
                                 is AppTab.Referrals -> ReferralScreen(
                                     user = user,
@@ -466,6 +475,7 @@ private fun VideoEarnRoot(
                                         vm.submitAppeal(target, postId, reason, message)
                                     },
                                     onOpenAdmin = { vm.openAdminConsole() },
+                                    isAdminAuthorized = isAdminAuthorized,
                                     userEmail = vm.authEmail?.takeIf { it.isNotBlank() } ?: vm.authPhoneNumber,
                                     avatarUri = avatarUri,
                                     authProviderLabel = if (language == AppLanguage.BENGALI) vm.authProvider.labelBn else vm.authProvider.labelEn,

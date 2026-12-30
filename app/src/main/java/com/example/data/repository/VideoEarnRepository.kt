@@ -75,7 +75,7 @@ class VideoEarnRepository(
                     lifetimeEarnedCoins = 0L,
                     followersCount = 0,
                     followingCount = 0,
-                    role = "ADMIN" // Local console owner so Admin Dashboard is testable locally
+                    role = "USER"
                 )
             )
         }
@@ -736,10 +736,44 @@ class VideoEarnRepository(
             )
         }
 
-    suspend fun claimRewardedAd(uid: String, adNonce: String, isTestAd: Boolean): RewardClaimOutcome =
+    fun observeTotalNonCashAdPoints(uid: String): Flow<Long> = dao.observeTotalNonCashAdPoints(uid)
+
+    suspend fun claimRewardedAd(
+        uid: String,
+        adNonce: String,
+        isTestAd: Boolean,
+        adCompleted: Boolean = true
+    ): RewardClaimOutcome =
         walletMutex.withLock {
+            if (!adCompleted) {
+                return@withLock RewardClaimOutcome(
+                    granted = false,
+                    coinsEarned = 0,
+                    messageEn = "Watch the full ad to receive non-cash in-app points.",
+                    messageBn = "Non-Cash পয়েন্ট পেতে সম্পূর্ণ বিজ্ঞাপনটি দেখুন।"
+                )
+            }
+            val cleanNonce = adNonce.trim()
+            if (cleanNonce.isBlank()) {
+                return@withLock RewardClaimOutcome(
+                    granted = false,
+                    coinsEarned = 0,
+                    messageEn = "Invalid ad verification token.",
+                    messageBn = "অবৈধ বিজ্ঞাপন যাচাইকরণ টোকেন।"
+                )
+            }
+            if (dao.countTransactionByReferenceId(cleanNonce) > 0) {
+                logFraud(uid, "DUPLICATE_AD_REWARD", FraudSeverity.MEDIUM, "Blocked duplicate adNonce: $cleanNonce", 50)
+                return@withLock RewardClaimOutcome(
+                    granted = false,
+                    coinsEarned = 0,
+                    messageEn = "This ad reward was already claimed.",
+                    messageBn = "এই বিজ্ঞাপনের রিওয়ার্ড ইতিমধ্যেই নেওয়া হয়েছে।",
+                    fraudFlagged = true
+                )
+            }
             val effectiveStatus = getEffectiveAccountStatus(uid)
-            val user = dao.getUser(uid) ?: return@withLock RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
+            dao.getUser(uid) ?: return@withLock RewardClaimOutcome(false, 0, "Profile unavailable.", "প্রোফাইল পাওয়া যায়নি।")
             if (effectiveStatus != AccountStatus.ACTIVE) {
                 return@withLock RewardClaimOutcome(false, 0, "Account suspended.", "অ্যাকাউন্ট স্থগিত করা হয়েছে।", true)
             }
@@ -763,36 +797,38 @@ class VideoEarnRepository(
                 )
             }
 
-            val rewardCoins = config.adRewardCoins.coerceAtLeast(1).toLong()
-            val bdt = rewardCoins.toDouble() / config.coinsPerBdt.coerceAtLeast(1)
-            val status = verifyWithOptionalBackend(uid, "REWARDED_AD", adNonce, 15, null)
-
-            dao.updateUser(
-                user.copy(
-                    coinsBalance = user.coinsBalance + rewardCoins,
-                    lifetimeEarnedCoins = user.lifetimeEarnedCoins + rewardCoins
-                )
-            )
-            val label = if (isTestAd) "Rewarded Ad (Test Unit)" else "Rewarded Video Ad"
+            // Google AdMob Policy Compliance: Rewarded Ads grant ONLY Non-Cash In-App Points.
+            // NEVER credit cash-convertible BDT balances or bKash/Nagad/Rocket withdrawal balance.
+            val rewardPoints = config.adRewardCoins.coerceAtLeast(1).toLong()
+            val status = if (backendSyncMode == BackendSyncMode.BACKEND_CONFIGURED) {
+                TransactionStatus.PENDING_VERIFICATION
+            } else {
+                TransactionStatus.RECORDED_LOCAL
+            }
+            val label = if (isTestAd) "Non-Cash Ad Points (Test Unit)" else "Non-Cash Ad Points (SSV Pending)"
             dao.insertTransaction(
                 WalletTransactionEntity(
                     userId = uid,
                     type = TransactionType.AD_REWARD.key,
                     sourceLabel = label,
-                    coinsDelta = rewardCoins,
-                    bdtEquivalent = bdt,
-                    description = if (isTestAd) "Test AdMob callback (no real revenue)" else "AdMob rewarded callback",
+                    coinsDelta = rewardPoints,
+                    bdtEquivalent = 0.0,
+                    description = if (isTestAd) {
+                        "Test AdMob callback — non-cash preview points (zero real revenue, NOT cash-convertible)"
+                    } else {
+                        "AdMob SSV pending — non-cash in-app points only (NOT cash-convertible)"
+                    },
                     status = status.key,
-                    referenceId = adNonce,
+                    referenceId = cleanNonce,
                     fraudScore = velocity.riskScore,
                     dayKey = dayKey
                 )
             )
             RewardClaimOutcome(
                 granted = true,
-                coinsEarned = rewardCoins,
-                messageEn = "+$rewardCoins coins credited (${if (isTestAd) "test ad unit" else "ad verified"}).",
-                messageBn = "+$rewardCoins কয়েন যুক্ত হয়েছে (${if (isTestAd) "টেস্ট অ্যাড ইউনিট" else "ভেরিফায়েড"})।"
+                coinsEarned = rewardPoints,
+                messageEn = "+$rewardPoints non-cash in-app points recorded (${if (isTestAd) "test ad unit, no real revenue" else "awaiting server SSV"}).",
+                messageBn = "+$rewardPoints Non-Cash ইন-অ্যাপ পয়েন্ট যুক্ত হয়েছে (${if (isTestAd) "টেস্ট অ্যাড, কোনো বাস্তব আয় নয়" else "সার্ভার SSV অপেক্ষমাণ"})।"
             )
         }
 
@@ -909,7 +945,9 @@ class VideoEarnRepository(
         uid: String,
         method: PaymentMethod,
         rawAccountNumber: String,
-        bdtAmountInput: Double
+        bdtAmountInput: Double,
+        idempotencyKey: String = "",
+        bearerIdToken: String = ""
     ): Result<WithdrawalRequestEntity> = walletMutex.withLock {
         val effectiveStatus = getEffectiveAccountStatus(uid)
         val user = dao.getUser(uid) ?: return@withLock Result.failure(IllegalStateException("User not found"))
@@ -930,35 +968,60 @@ class VideoEarnRepository(
         if (safeBdtAmount < config.minWithdrawalBdt.toDouble() || coinsNeeded < minCoinsRequired) {
             return@withLock Result.failure(IllegalArgumentException("Minimum withdrawal is ৳${config.minWithdrawalBdt} BDT."))
         }
-        if (coinsNeeded <= 0L || coinsNeeded > user.coinsBalance) {
-            val availableBdt = user.coinsBalance.toDouble() / coinsPerBdt
-            return@withLock Result.failure(IllegalArgumentException("Insufficient balance. Available: ৳%.2f BDT.".format(Locale.US, availableBdt)))
+
+        // ZERO FAKE PAYOUTS: Local Room SQLite is NEVER authoritative for real money withdrawals.
+        // Without a live HTTPS backend & verified Merchant API, fail closed without deducting coins.
+        val api = backendClient.api
+            ?: return@withLock Result.failure(
+                IllegalStateException(
+                    "Pending Setup: Live payout backend and ${method.displayName} Merchant API are not connected yet. No coins were deducted."
+                )
+            )
+        if (bearerIdToken.isBlank()) {
+            return@withLock Result.failure(
+                IllegalStateException("Valid Firebase sign-in token is required to submit a withdrawal to the server.")
+            )
+        }
+        val safeIdempotencyKey = idempotencyKey.trim().ifBlank {
+            "wd-${java.util.UUID.randomUUID()}"
         }
 
         val cleanAccount = rawAccountNumber.filter { it.isDigit() }
         val ref = fraudEngine.generateReferenceId("WD")
         val dayKey = fraudEngine.todayKey()
-        var mode = "LOCAL_QUEUE"
 
-        // If a real HTTPS backend URL is configured, dispatch payout request there.
-        val api = backendClient.api
-        if (api != null) {
-            try {
-                val res = api.submitPayoutRequest(
-                    PayoutRequestPayload(
-                        userId = uid,
-                        method = method.id,
-                        accountNumber = cleanAccount,
-                        coinsRequested = coinsNeeded,
-                        bdtAmount = safeBdtAmount,
-                        referenceId = ref
-                    )
-                )
-                mode = if (res.accepted) "SERVER_SUBMITTED" else "LOCAL_QUEUE"
-            } catch (_: Exception) {
-                mode = "LOCAL_QUEUE_OFFLINE"
-            }
+        val serverRes = try {
+            api.submitPayoutRequest(
+                payload = PayoutRequestPayload(
+                    userId = uid,
+                    method = method.id,
+                    accountNumber = cleanAccount,
+                    coinsRequested = coinsNeeded,
+                    bdtAmount = safeBdtAmount,
+                    referenceId = ref,
+                    idempotencyKey = safeIdempotencyKey
+                ),
+                bearerToken = "Bearer $bearerIdToken",
+                idempotencyKey = safeIdempotencyKey
+            )
+        } catch (e: Exception) {
+            return@withLock Result.failure(
+                IllegalStateException("Server withdrawal failed (${e.localizedMessage ?: "network error"}). No local coins were deducted.")
+            )
         }
+        if (!serverRes.accepted) {
+            return@withLock Result.failure(
+                IllegalStateException(serverRes.message.ifBlank { "Server rejected the withdrawal request." })
+            )
+        }
+
+        val resolvedRef = serverRes.providerReference?.takeIf { it.isNotBlank() } ?: ref
+        val resolvedStatus = when (serverRes.status.uppercase(Locale.US)) {
+            WithdrawalStatus.PENDING_SETUP.key -> WithdrawalStatus.PENDING_SETUP.key
+            WithdrawalStatus.PENDING_VERIFICATION.key -> WithdrawalStatus.PENDING_VERIFICATION.key
+            else -> WithdrawalStatus.PENDING_SETUP.key
+        }
+        val resolvedMode = serverRes.payoutMode.ifBlank { "PENDING_SETUP" }
 
         val request = WithdrawalRequestEntity(
             userId = uid,
@@ -967,34 +1030,36 @@ class VideoEarnRepository(
             accountNumber = cleanAccount,
             coinsRequested = coinsNeeded,
             bdtAmount = safeBdtAmount,
-            status = WithdrawalStatus.PENDING_VERIFICATION.key,
-            adminNote = if (backendSyncMode == BackendSyncMode.LOCAL_PREVIEW_ONLY)
-                "Queued locally — connect live backend to send real ${method.displayName} payout."
-            else "Awaiting backend payout verification.",
+            status = resolvedStatus,
+            adminNote = serverRes.message.ifBlank {
+                "Saved on server ($resolvedStatus) — no payout has been sent yet."
+            },
             trxId = "",
-            referenceId = ref,
-            verificationMode = mode
+            referenceId = resolvedRef,
+            verificationMode = resolvedMode
         )
         val reqId = dao.insertWithdrawal(request)
-        dao.updateUser(
-            user.copy(
-                coinsBalance = user.coinsBalance - coinsNeeded,
-                pendingCoins = user.pendingCoins + coinsNeeded
+        if (!serverRes.duplicate) {
+            dao.updateUser(
+                user.copy(
+                    coinsBalance = (user.coinsBalance - coinsNeeded).coerceAtLeast(0L),
+                    pendingCoins = user.pendingCoins + coinsNeeded
+                )
             )
-        )
-        dao.insertTransaction(
-            WalletTransactionEntity(
-                userId = uid,
-                type = TransactionType.WITHDRAWAL_REQUEST.key,
-                sourceLabel = "${method.displayName} ••••${cleanAccount.takeLast(4)}",
-                coinsDelta = -coinsNeeded,
-                bdtEquivalent = safeBdtAmount,
-                description = "Withdrawal queued (pending verification)",
-                status = TransactionStatus.PENDING_VERIFICATION.key,
-                referenceId = ref,
-                dayKey = dayKey
+            dao.insertTransaction(
+                WalletTransactionEntity(
+                    userId = uid,
+                    type = TransactionType.WITHDRAWAL_REQUEST.key,
+                    sourceLabel = "${method.displayName} ••••${cleanAccount.takeLast(4)}",
+                    coinsDelta = -coinsNeeded,
+                    bdtEquivalent = safeBdtAmount,
+                    description = request.adminNote,
+                    status = resolvedStatus,
+                    referenceId = resolvedRef,
+                    dayKey = dayKey
+                )
             )
-        )
+        }
         Result.success(request.copy(id = reqId))
     }
 
@@ -1008,7 +1073,9 @@ class VideoEarnRepository(
     ): Result<Unit> = walletMutex.withLock {
         val req = dao.getWithdrawal(withdrawalId)
             ?: return@withLock Result.failure(IllegalStateException("Withdrawal request not found."))
-        if (req.status != WithdrawalStatus.PENDING_VERIFICATION.key) {
+        if (req.status != WithdrawalStatus.PENDING_VERIFICATION.key &&
+            req.status != WithdrawalStatus.PENDING_SETUP.key
+        ) {
             return@withLock Result.failure(IllegalStateException("Withdrawal already processed."))
         }
         val user = dao.getUser(req.userId)
@@ -1042,12 +1109,22 @@ class VideoEarnRepository(
             dao.updateUser(
                 user.copy(pendingCoins = (user.pendingCoins - req.coinsRequested).coerceAtLeast(0L))
             )
+            dao.updateWithdrawalTransactionStatus(
+                referenceId = req.referenceId,
+                status = TransactionStatus.APPROVED.key,
+                description = "Withdrawal approved (TrxID: $cleanTrx)"
+            )
         } else {
             dao.updateUser(
                 user.copy(
                     coinsBalance = user.coinsBalance + req.coinsRequested,
                     pendingCoins = (user.pendingCoins - req.coinsRequested).coerceAtLeast(0L)
                 )
+            )
+            dao.updateWithdrawalTransactionStatus(
+                referenceId = req.referenceId,
+                status = TransactionStatus.REJECTED.key,
+                description = "Withdrawal rejected — coins refunded"
             )
             dao.insertTransaction(
                 WalletTransactionEntity(

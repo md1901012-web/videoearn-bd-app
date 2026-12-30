@@ -42,6 +42,7 @@ enum class TransactionStatus(val key: String) {
 }
 
 enum class WithdrawalStatus(val key: String) {
+    PENDING_SETUP("PENDING_SETUP"),
     PENDING_VERIFICATION("PENDING_VERIFICATION"),
     APPROVED("APPROVED"),
     REJECTED("REJECTED")
@@ -188,3 +189,38 @@ data class WalletSummary(
     val progressToMinWithdrawal: Float
         get() = if (minWithdrawalCoins <= 0L) 1f else (totalCoins.toFloat() / minWithdrawalCoins.toFloat()).coerceIn(0f, 1f)
 }
+
+enum class LedgerPool(val key: String) {
+    VIEWER_NON_CASH("VIEWER_NON_CASH"),
+    CREATOR_BDT("CREATOR_BDT"),
+    OWNER_BDT("OWNER_BDT")
+}
+
+data class EarningsLedgerEntry(
+    val txId: String,
+    val pool: LedgerPool,
+    val amountLabel: String,
+    val currency: String,
+    val cashConvertible: Boolean,
+    val status: String,
+    val sourceType: String,
+    val createdAt: Long
+)
+
+data class SeparatedEarningsSummary(
+    val viewerNonCashPoints: Long = 0L,
+    val creatorAvailablePaisa: Long = 0L,
+    val creatorPendingPaisa: Long = 0L,
+    val creatorMode: String = "PENDING_SETUP",
+    val ownerVerifiedRevenuePaisa: Long = 0L,
+    val ownerCreatorPoolPaisa: Long = 0L,
+    val ownerNetPaisa: Long = 0L,
+    val ownerMode: String = "PENDING_SETUP"
+) {
+    val creatorAvailableBdt: Double get() = creatorAvailablePaisa.toDouble() / 100.0
+    val creatorPendingBdt: Double get() = creatorPendingPaisa.toDouble() / 100.0
+    val ownerVerifiedRevenueBdt: Double get() = ownerVerifiedRevenuePaisa.toDouble() / 100.0
+    val ownerCreatorPoolBdt: Double get() = ownerCreatorPoolPaisa.toDouble() / 100.0
+    val ownerNetBdt: Double get() = ownerNetPaisa.toDouble() / 100.0
+}
+

@@ -36,6 +36,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +64,8 @@ import com.example.ui.theme.StatusSuccess
 import com.example.viewmodel.WithdrawalSubmitFeedback
 import kotlin.math.roundToLong
 
+import com.example.data.model.BackendSyncMode
+
 @Composable
 fun WithdrawScreen(
     summary: WalletSummary,
@@ -71,14 +74,24 @@ fun WithdrawScreen(
     onBack: () -> Unit,
     onSubmit: (PaymentMethod, String, Double) -> Unit,
     onClearFeedback: () -> Unit,
+    backendSyncMode: BackendSyncMode = BackendSyncMode.LOCAL_PREVIEW_ONLY,
+    isSubmitting: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
+    val isBackendReady = backendSyncMode == BackendSyncMode.BACKEND_CONFIGURED
 
     val strings = LocalAppStrings.current
     var selectedMethod by remember { mutableStateOf(PaymentMethod.BKASH) }
     var accountNumber by remember { mutableStateOf("") }
     var amountInput by remember { mutableStateOf("") }
+
+    LaunchedEffect(feedback) {
+        if (feedback?.success == true) {
+            accountNumber = ""
+            amountInput = ""
+        }
+    }
 
     val parsedBdt = amountInput.toDoubleOrNull()?.takeIf { it.isFinite() } ?: 0.0
     val coinsRequired = if (parsedBdt > 0.0) (parsedBdt * summary.coinsPerBdt).roundToLong() else 0L
@@ -162,7 +175,25 @@ fun WithdrawScreen(
             }
         }
 
-        BackendNoticeBanner(text = strings.pendingVerificationNote)
+        BackendNoticeBanner(
+            text = if (!isBackendReady) {
+                if (strings.language == AppLanguage.BENGALI)
+                    "Pending Setup — আসল সার্ভার ও bKash/Nagad/Rocket Merchant API এখনো সংযুক্ত নয়। Local Room ব্যালেন্স আসল টাকা নয়; কোনো ভুয়া পেমেন্ট পাঠানো হবে না।"
+                else
+                    "Pending Setup — Live server and bKash/Nagad/Rocket Merchant APIs are not connected yet. Local Room balance is not real money; no fake payout will be shown."
+            } else {
+                strings.pendingVerificationNote
+            }
+        )
+        Text(
+            text = if (strings.language == AppLanguage.BENGALI)
+                "Google AdMob নীতিমালা অনুযায়ী বিজ্ঞাপন দেখে পাওয়া Non-Cash পয়েন্ট bKash, Nagad বা Rocket-এ উত্তোলনযোগ্য নয়।"
+            else
+                "Per Google AdMob policy, Non-Cash points earned from Rewarded Ads cannot be withdrawn to bKash, Nagad, or Rocket.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("withdraw_admob_non_cash_notice")
+        )
 
         // Feedback Banner
         if (feedback != null) {
@@ -331,19 +362,22 @@ fun WithdrawScreen(
         Button(
             onClick = {
                 onSubmit(selectedMethod, digitsOnly, parsedBdt)
-                if (validAccount && meetsMinimum && hasSufficientBalance) {
-                    accountNumber = ""
-                    amountInput = ""
-                }
             },
-            enabled = validAccount && meetsMinimum && hasSufficientBalance,
+            enabled = isBackendReady && !isSubmitting && validAccount && meetsMinimum && hasSufficientBalance,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
                 .testTag("withdraw_submit_button")
         ) {
-            Text(strings.submitWithdrawal, style = MaterialTheme.typography.labelLarge)
+            Text(
+                text = when {
+                    !isBackendReady -> if (strings.language == AppLanguage.BENGALI) "Pending Setup (সার্ভার সংযুক্ত নয়)" else "Pending Setup (Backend Required)"
+                    isSubmitting -> if (strings.language == AppLanguage.BENGALI) "জমা হচ্ছে..." else "Submitting..."
+                    else -> strings.submitWithdrawal
+                },
+                style = MaterialTheme.typography.labelLarge
+            )
         }
 
         // Recent Withdrawal Requests

@@ -62,6 +62,7 @@ import com.example.data.local.WithdrawalRequestEntity
 import com.example.data.model.AccountStatus
 import com.example.data.model.AppealStatus
 import com.example.data.model.PaymentMethod
+import com.example.data.model.SeparatedEarningsSummary
 import com.example.data.model.WithdrawalStatus
 import com.example.ui.components.BackendNoticeBanner
 import com.example.ui.components.ProviderBadge
@@ -74,7 +75,7 @@ import com.example.ui.theme.StatusDanger
 import com.example.ui.theme.StatusSuccess
 import com.example.ui.theme.StatusWarning
 
-private enum class AdminTab { OVERVIEW, REVIEW, PAYOUTS, VIDEOS, USERS, CONFIG }
+private enum class AdminTab { OVERVIEW, REVENUE, REVIEW, PAYOUTS, VIDEOS, USERS, CONFIG }
 
 @Composable
 fun AdminDashboardScreen(
@@ -97,10 +98,57 @@ fun AdminDashboardScreen(
     onSetUserAccountStatus: (String, AccountStatus, String) -> Unit,
     onToggleUserSuspension: (String) -> Unit,
     onSaveConfig: (RewardConfigEntity) -> Unit,
+    isAdminAuthorized: Boolean = false,
+    separatedEarnings: SeparatedEarningsSummary = SeparatedEarningsSummary(),
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
     val strings = LocalAppStrings.current
+    if (!isAdminAuthorized) {
+        Column(
+            modifier = modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Security,
+                contentDescription = null,
+                tint = StatusDanger,
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(14.dp))
+            Text(
+                text = if (strings.language == com.example.data.model.AppLanguage.BENGALI)
+                    "অ্যাক্সেস নিষিদ্ধ / Admin যাচাই ব্যর্থ"
+                else "Access Denied — Admin Verification Required",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (strings.language == com.example.data.model.AppLanguage.BENGALI)
+                    "শুধুমাত্র Firebase Server-verified Admin (Custom Claim admin=true) এই প্যানেল ব্যবহার করতে পারবেন।"
+                else "Only accounts with a server-verified Firebase Custom Claim (admin=true) may access this console.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.testTag("admin_access_denied_message")
+            )
+            Spacer(Modifier.height(20.dp))
+            Button(
+                onClick = onBack,
+                modifier = Modifier
+                    .height(48.dp)
+                    .testTag("admin_denied_back_button")
+            ) {
+                Text(if (strings.language == com.example.data.model.AppLanguage.BENGALI) "ফিরে যান" else "Go Back")
+            }
+        }
+        return
+    }
     var activeTab by remember { mutableStateOf(AdminTab.OVERVIEW) }
 
     Column(
@@ -135,6 +183,20 @@ fun AdminDashboardScreen(
                     selected = activeTab == AdminTab.OVERVIEW,
                     onClick = { activeTab = AdminTab.OVERVIEW },
                     label = { Text(strings.adminOverview) }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = activeTab == AdminTab.REVENUE,
+                    onClick = { activeTab = AdminTab.REVENUE },
+                    label = {
+                        Text(
+                            if (strings.language == com.example.data.model.AppLanguage.BENGALI)
+                                "মালিকের আয় (AdMob)"
+                            else "Owner Revenue"
+                        )
+                    },
+                    modifier = Modifier.testTag("admin_owner_revenue_tab")
                 )
             }
             item {
@@ -180,6 +242,7 @@ fun AdminDashboardScreen(
 
         when (activeTab) {
             AdminTab.OVERVIEW -> AdminOverviewTab(users, videos, withdrawals, fraudLogs)
+            AdminTab.REVENUE -> AdminOwnerRevenueTab(separatedEarnings)
             AdminTab.REVIEW -> AdminReviewTab(
                 pendingPosts = pendingReviewVideos,
                 appeals = appeals,
@@ -418,7 +481,9 @@ private fun AdminWithdrawalsTab(
                         )
                     }
                     StatusPill(statusKey = req.status)
-                    if (req.status == WithdrawalStatus.PENDING_VERIFICATION.key) {
+                    if (req.status == WithdrawalStatus.PENDING_VERIFICATION.key ||
+                        req.status == WithdrawalStatus.PENDING_SETUP.key
+                    ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 onClick = {
@@ -746,6 +811,94 @@ private fun AdminKpiCard(label: String, value: String, accent: Color, modifier: 
             Spacer(Modifier.height(4.dp))
             Text(value, style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold), color = accent)
         }
+    }
+}
+
+@Composable
+private fun AdminOwnerRevenueTab(separatedEarnings: SeparatedEarningsSummary) {
+    val strings = LocalAppStrings.current
+    val isBn = strings.language == com.example.data.model.AppLanguage.BENGALI
+    LazyColumn(
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier.testTag("admin_owner_revenue_view")
+    ) {
+        item {
+            BackendNoticeBanner(
+                text = if (isBn)
+                    "AdMob Reporting API সংযুক্ত না থাকা পর্যন্ত প্রকৃত বিজ্ঞাপন আয় Pending Setup অবস্থায় থাকবে। কোনো কাল্পনিক আয় বা ভুয়া প্রফিট দেখানো হয় না।"
+                else
+                    "Verified AdMob revenue remains Pending Setup until the live AdMob Reporting API is connected server-side. No fictional revenue or profit is displayed."
+            )
+        }
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                AdminKpiCard(
+                    label = if (isBn) "যাচাইকৃত AdMob আয়" else "Verified AdMob Revenue",
+                    value = formatBdt(separatedEarnings.ownerVerifiedRevenueBdt),
+                    accent = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                AdminKpiCard(
+                    label = if (isBn) "ক্রিয়েটর পুল (BDT)" else "Creator Pool (BDT)",
+                    value = formatBdt(separatedEarnings.ownerCreatorPoolBdt),
+                    accent = StatusWarning,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        item {
+            AdminKpiCard(
+                label = if (isBn) "অ্যাপ মালিকের নিট প্রফিট (BDT)" else "Owner Net Profit (BDT)",
+                value = formatBdt(separatedEarnings.ownerNetBdt),
+                accent = StatusSuccess,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isBn) "AdMob রিপোর্টিং সংযোগের অবস্থা" else "AdMob Reporting API Status",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        StatusPill(statusKey = separatedEarnings.ownerMode)
+                    }
+                    Text(
+                        text = if (isBn)
+                            "প্রতিটি সেটেলমেন্ট ব্যাচ সার্ভার-সাইড থেকে পয়সা (integer paisa) হিসাবে যাচাই হবে: Verified Revenue = Owner Net + Creator Pool।"
+                        else
+                            "Each settlement batch reconciles in exact integer paisa server-side: Verified Revenue = Owner Net + Creator Pool.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (isBn)
+                            "ভিউয়ার Non-Cash পয়েন্ট, ক্রিয়েটর BDT আয় এবং মালিকের BDT আয় তিনটি সম্পূর্ণ আলাদা Firestore লেজারে সংরক্ষিত।"
+                        else
+                            "Viewer Non-Cash points, Creator BDT earnings, and Owner BDT revenue are isolated in separate Firestore ledgers.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
     }
 }
 

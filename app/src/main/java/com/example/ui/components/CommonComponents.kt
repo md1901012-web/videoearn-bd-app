@@ -107,6 +107,18 @@ fun StatusPill(statusKey: String, modifier: Modifier = Modifier) {
     val (label, color) = when (statusKey) {
         TransactionStatus.RECORDED_LOCAL.key -> strings.statusLocal to StatusInfo
         TransactionStatus.PENDING_VERIFICATION.key -> strings.statusPending to StatusWarning
+        com.example.data.model.WithdrawalStatus.PENDING_SETUP.key -> (
+            if (strings.language == com.example.data.model.AppLanguage.BENGALI) "সেটআপ অপেক্ষমাণ"
+            else "Pending Setup"
+        ) to StatusWarning
+        "TEST_UNIT" -> (
+            if (strings.language == com.example.data.model.AppLanguage.BENGALI) "টেস্ট অ্যাড"
+            else "Test Ad"
+        ) to StatusInfo
+        "SSV_ACTIVE" -> (
+            if (strings.language == com.example.data.model.AppLanguage.BENGALI) "SSV সক্রিয়"
+            else "SSV Active"
+        ) to StatusSuccess
         TransactionStatus.APPROVED.key -> strings.statusApproved to StatusSuccess
         TransactionStatus.REJECTED.key -> strings.statusRejected to StatusDanger
         TransactionStatus.BLOCKED_FRAUD.key -> strings.statusBlocked to StatusDanger

@@ -93,32 +93,117 @@ class AuditSecurityAndFinanceTest {
         assertTrue(invalidPhoneMsg.contains("017XXXXXXXX"))
     }
 
+    private fun buildServerBackedRepo(
+        serverCoins: Long = 10_000L,
+        failNetwork: Boolean = false
+    ): VideoEarnRepository {
+        var remaining = serverCoins
+        val lock = Any()
+        val fakeApi = object : com.example.data.remote.RewardBackendApi {
+            override suspend fun getMyWallet(bearerToken: String) =
+                com.example.data.remote.WalletMeResponse(ok = true)
+
+            override suspend fun verifyReward(
+                payload: com.example.data.remote.VerifyRewardPayload,
+                bearerToken: String
+            ) = com.example.data.remote.VerifyRewardResponse(verified = false)
+
+            override suspend fun submitPayoutRequest(
+                payload: com.example.data.remote.PayoutRequestPayload,
+                bearerToken: String,
+                idempotencyKey: String
+            ): com.example.data.remote.PayoutResponse {
+                if (failNetwork) throw java.io.IOException("Server unreachable")
+                synchronized(lock) {
+                    if (payload.coinsRequested > remaining) {
+                        return com.example.data.remote.PayoutResponse(
+                            accepted = false,
+                            status = "REJECTED",
+                            message = "Insufficient server wallet balance."
+                        )
+                    }
+                    remaining -= payload.coinsRequested
+                    return com.example.data.remote.PayoutResponse(
+                        accepted = true,
+                        duplicate = false,
+                        status = WithdrawalStatus.PENDING_SETUP.key,
+                        payoutMode = "PENDING_SETUP",
+                        providerReference = payload.referenceId,
+                        message = "Saved on server as Pending Setup (no real payout sent)."
+                    )
+                }
+            }
+        }
+        return VideoEarnRepository(
+            dao = db.dao(),
+            prefs = AppPreferences(context),
+            fraudEngine = FraudProtectionEngine(),
+            backendClient = RewardBackendClient(injectedApi = fakeApi),
+            moderationEngine = ContentModerationEngine()
+        )
+    }
+
+    @Test
+    fun localPreviewOnlyAndNetworkFailureNeverDeductCoinsOrFakeSuccess() = runTest {
+        val uid = repo.ensureSeededForAuthUser("uid_no_backend", "No Backend", "nb@example.com")
+        val user = db.dao().getUser(uid)!!
+        db.dao().updateUser(user.copy(coinsBalance = 10_000L))
+
+        // Default RewardBackendClient has no HTTPS backend URL -> must fail closed
+        val localAttempt = repo.requestWithdrawal(uid, PaymentMethod.BKASH, "01712345678", 50.0)
+        assertTrue(localAttempt.isFailure)
+        assertTrue(localAttempt.exceptionOrNull()?.message.orEmpty().contains("Pending Setup"))
+        assertEquals(10_000L, db.dao().getUser(uid)?.coinsBalance)
+        assertEquals(0L, db.dao().getUser(uid)?.pendingCoins)
+        assertTrue(db.dao().observeUserWithdrawals(uid).first().isEmpty())
+
+        // Network failure must also fail closed (no silent LOCAL_QUEUE_OFFLINE deduction)
+        val offlineRepo = buildServerBackedRepo(serverCoins = 10_000L, failNetwork = true)
+        val netFail = offlineRepo.requestWithdrawal(
+            uid = uid,
+            method = PaymentMethod.NAGAD,
+            rawAccountNumber = "01812345678",
+            bdtAmountInput = 50.0,
+            idempotencyKey = "wd-net-fail-0001",
+            bearerIdToken = "valid-token"
+        )
+        assertTrue(netFail.isFailure)
+        assertEquals(10_000L, db.dao().getUser(uid)?.coinsBalance)
+        assertEquals(0L, db.dao().getUser(uid)?.pendingCoins)
+    }
+
     @Test
     fun roundsDecimalBdtAccuratelyAndRejectsNonFiniteAmounts() = runTest {
-        val uid = repo.ensureSeededForAuthUser("uid_precision", "Noyon", "noyon@example.com")
+        val serverRepo = buildServerBackedRepo(serverCoins = 10_000L)
+        val uid = serverRepo.ensureSeededForAuthUser("uid_precision", "Noyon", "noyon@example.com")
         val user = db.dao().getUser(uid)!!
         db.dao().updateUser(user.copy(coinsBalance = 10_000L))
 
         // 50.1 * 100 can evaluate to 5009.999999999999 in IEEE-754; must round to 5010 coins, not truncate to 5009
-        val res = repo.requestWithdrawal(uid, PaymentMethod.BKASH, "01712345678", 50.1)
+        val res = serverRepo.requestWithdrawal(
+            uid, PaymentMethod.BKASH, "01712345678", 50.1,
+            idempotencyKey = "wd-prec-0001", bearerIdToken = "token"
+        )
         assertTrue(res.isSuccess)
         assertEquals(5010L, res.getOrThrow().coinsRequested)
+        assertEquals(WithdrawalStatus.PENDING_SETUP.key, res.getOrThrow().status)
 
         // Reject NaN and Infinity
-        assertTrue(repo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", Double.NaN).isFailure)
-        assertTrue(repo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", Double.POSITIVE_INFINITY).isFailure)
-        assertTrue(repo.requestWithdrawal(uid, PaymentMethod.ROCKET, "01912345678", 49.99).isFailure)
+        assertTrue(serverRepo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", Double.NaN, "k1", "token").isFailure)
+        assertTrue(serverRepo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", Double.POSITIVE_INFINITY, "k2", "token").isFailure)
+        assertTrue(serverRepo.requestWithdrawal(uid, PaymentMethod.ROCKET, "01912345678", 49.99, "k3", "token").isFailure)
     }
 
     @Test
     fun concurrentWithdrawalsAreSerializedAndCannotDoubleSpendBalance() = runTest {
-        val uid = repo.ensureSeededForAuthUser("uid_race", "Race Tester", "race@example.com")
+        val serverRepo = buildServerBackedRepo(serverCoins = 6_000L)
+        val uid = serverRepo.ensureSeededForAuthUser("uid_race", "Race Tester", "race@example.com")
         val user = db.dao().getUser(uid)!!
         db.dao().updateUser(user.copy(coinsBalance = 6_000L))
 
         val attempts = listOf(
-            async { repo.requestWithdrawal(uid, PaymentMethod.BKASH, "01712345678", 50.0) },
-            async { repo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", 50.0) }
+            async { serverRepo.requestWithdrawal(uid, PaymentMethod.BKASH, "01712345678", 50.0, "wd-race-0001", "token") },
+            async { serverRepo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", 50.0, "wd-race-0002", "token") }
         ).awaitAll()
 
         assertEquals(1, attempts.count { it.isSuccess })
@@ -130,28 +215,29 @@ class AuditSecurityAndFinanceTest {
 
     @Test
     fun adminApprovalEnforcesValidUniqueTrxIdAndRejectRefundsCoins() = runTest {
-        val uid = repo.ensureSeededForAuthUser("uid_trx", "Payout User", "payout@example.com")
+        val serverRepo = buildServerBackedRepo(serverCoins = 12_000L)
+        val uid = serverRepo.ensureSeededForAuthUser("uid_trx", "Payout User", "payout@example.com")
         val user = db.dao().getUser(uid)!!
         db.dao().updateUser(user.copy(coinsBalance = 12_000L))
 
-        val req1 = repo.requestWithdrawal(uid, PaymentMethod.BKASH, "01712345678", 50.0).getOrThrow()
-        val req2 = repo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", 50.0).getOrThrow()
+        val req1 = serverRepo.requestWithdrawal(uid, PaymentMethod.BKASH, "01712345678", 50.0, "wd-trx-0001", "token").getOrThrow()
+        val req2 = serverRepo.requestWithdrawal(uid, PaymentMethod.NAGAD, "01812345678", 50.0, "wd-trx-0002", "token").getOrThrow()
 
         // Blank or invalid TrxID must fail approval
-        assertTrue(repo.adminReviewWithdrawal(req1.id, approve = true, note = "", trxId = "").isFailure)
-        assertTrue(repo.adminReviewWithdrawal(req1.id, approve = true, note = "", trxId = "12").isFailure)
+        assertTrue(serverRepo.adminReviewWithdrawal(req1.id, approve = true, note = "", trxId = "").isFailure)
+        assertTrue(serverRepo.adminReviewWithdrawal(req1.id, approve = true, note = "", trxId = "12").isFailure)
 
         // Valid TrxID approves cleanly
-        assertTrue(repo.adminReviewWithdrawal(req1.id, approve = true, note = "Sent via bKash Agent", trxId = "bgd9a82k1p").isSuccess)
+        assertTrue(serverRepo.adminReviewWithdrawal(req1.id, approve = true, note = "Sent via bKash Agent", trxId = "bgd9a82k1p").isSuccess)
         val approvedReq1 = db.dao().getWithdrawal(req1.id)!!
         assertEquals(WithdrawalStatus.APPROVED.key, approvedReq1.status)
         assertEquals("BGD9A82K1P", approvedReq1.trxId)
 
         // Duplicate TrxID must be blocked on req2
-        assertTrue(repo.adminReviewWithdrawal(req2.id, approve = true, note = "", trxId = "BGD9A82K1P").isFailure)
+        assertTrue(serverRepo.adminReviewWithdrawal(req2.id, approve = true, note = "", trxId = "BGD9A82K1P").isFailure)
 
         // Rejecting req2 refunds 5000 coins back to user balance
-        assertTrue(repo.adminReviewWithdrawal(req2.id, approve = false, note = "Wrong number", trxId = "").isSuccess)
+        assertTrue(serverRepo.adminReviewWithdrawal(req2.id, approve = false, note = "Wrong number", trxId = "").isSuccess)
         val rejectedReq2 = db.dao().getWithdrawal(req2.id)!!
         assertEquals(WithdrawalStatus.REJECTED.key, rejectedReq2.status)
         val finalUser = db.dao().getUser(uid)!!
