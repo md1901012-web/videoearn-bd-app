@@ -595,23 +595,27 @@ jobs:
           if orig_alias != "upload":
               if any(e["alias"].lower() == "upload" for e in all_entries if e["alias"] != orig_alias):
                   fail_rel("UPLOAD_ALIAS_COLLISION", "Keystore already contains a different entry named 'upload'; cannot map temporary CI alias safely.")
+              
+              # Use the verified working password for changealias & post-map verification
+              env_map = env.copy()
+              env_map["_VERIFIED_PASS"] = used_spw
               ch = subprocess.run(
                   [
                       "keytool", "-changealias",
                       "-keystore", str(jks_path),
-                      "-storepass:env", "STORE_PASSWORD",
-                      "-keypass:env", "KEY_PASSWORD",
+                      "-storepass:env", "_VERIFIED_PASS",
+                      "-keypass:env", "_VERIFIED_PASS",
                       "-alias", orig_alias,
                       "-destalias", "upload",
                   ],
-                  capture_output=True, text=True, env=env,
+                  capture_output=True, text=True, env=env_map,
               )
               if ch.returncode != 0:
                   err_line = next((ln.strip() for ln in (ch.stderr or ch.stdout).splitlines() if ln.strip()), "unknown keytool error")
-                  fail_rel("RELEASE_ALIAS_MAP_FAILED", f"Failed to map temporary CI copy alias '{orig_alias}' -> 'upload' (check KEY_PASSWORD): {err_line[:180]}")
+                  fail_rel("RELEASE_ALIAS_MAP_FAILED", f"Failed to map temporary CI copy alias '{orig_alias}' -> 'upload': {err_line[:180]}")
               chk = subprocess.run(
-                  ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "STORE_PASSWORD", "-alias", "upload"],
-                  capture_output=True, text=True, env=env,
+                  ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "_VERIFIED_PASS", "-alias", "upload"],
+                  capture_output=True, text=True, env=env_map,
               )
               if chk.returncode != 0:
                   fail_rel("RELEASE_ALIAS_MAP_FAILED", "Post-map keytool verification for alias 'upload' failed.")
