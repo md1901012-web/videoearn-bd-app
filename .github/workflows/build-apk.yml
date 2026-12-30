@@ -441,12 +441,44 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ] && [ -n "$KEY_ALIAS" ]; then
             echo "Building Signed Release APK..."
-            if [ "$KEY_ALIAS" != "upload" ]; then
-              echo "::error::[WRONG_KEY_ALIAS] app/build.gradle.kts expects keyAlias='upload' for release signing. Update GitHub Secret KEY_ALIAS to 'upload' or ensure your release keystore contains alias 'upload'."
-              exit 1
-            fi
             python3 - <<'PY'
           import base64, os, pathlib, re, subprocess, sys
+
+          gh_summary = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          def fail_rel(code: str, msg: str, extra_lines=None) -> None:
+              print(f"::error::[{code}] {msg}")
+              if gh_summary:
+                  with open(gh_summary, "a", encoding="utf-8") as f:
+                      f.write(f"### Release Keystore Verification FAILED (`{code}`)\n{msg}\n\n")
+                      if extra_lines:
+                          for ln in extra_lines:
+                              f.write(f"- {ln}\n")
+                          f.write("\n")
+              sys.exit(1)
+
+          def parse_entries(stdout: str):
+              entries = []
+              cur = None
+              for ln in stdout.splitlines():
+                  m_alias = re.match(r"^Alias name:\s*(.+?)\s*$", ln)
+                  if m_alias:
+                      if cur:
+                          entries.append(cur)
+                      cur = {"alias": m_alias.group(1), "type": "unknown", "sha1": "", "sha256": ""}
+                  elif cur is not None:
+                      m_t = re.match(r"^Entry type:\s*(\S+)", ln)
+                      m_1 = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", ln)
+                      m_2 = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", ln)
+                      if m_t:
+                          cur["type"] = m_t.group(1)
+                      if m_1 and not cur["sha1"]:
+                          cur["sha1"] = m_1.group(1).upper()
+                      if m_2 and not cur["sha256"]:
+                          cur["sha256"] = m_2.group(1).upper()
+              if cur:
+                  entries.append(cur)
+              return entries
+
           raw = re.sub(r"[\ufeff\u200b\u200c\u200d\u2060\u00a0]", "", os.environ["KEYSTORE_BASE64"]).strip()
           if raw.startswith("```"):
               lines = raw.splitlines()[1:]
@@ -462,51 +494,108 @@ jobs:
               compact = compact.replace("-", "+").replace("_", "/")
           core = compact.rstrip("=")
           if not core or len(core) % 4 == 1:
-              print("::error::[INVALID_RELEASE_BASE64] KEYSTORE_BASE64 is empty or truncated.")
-              sys.exit(1)
+              fail_rel("INVALID_RELEASE_BASE64", "KEYSTORE_BASE64 is empty or truncated.")
           padded = core + ("=" * ((-len(core)) % 4))
           try:
               data = base64.b64decode(padded, validate=True)
           except Exception as exc:
-              print(f"::error::[INVALID_RELEASE_BASE64] KEYSTORE_BASE64 is invalid Base64 ({exc}).")
-              sys.exit(1)
+              fail_rel("INVALID_RELEASE_BASE64", f"KEYSTORE_BASE64 is invalid Base64 ({exc}).")
+
           jks_path = pathlib.Path("my-upload-key.jks")
           jks_path.write_bytes(data)
           os.chmod(jks_path, 0o600)
 
           env = os.environ.copy()
           env["LC_ALL"] = "C"
+          # Inspect the ACTUAL keystore entries (do not assume alias 'upload').
           res = subprocess.run(
-              ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "STORE_PASSWORD", "-alias", os.environ["KEY_ALIAS"]],
+              ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "STORE_PASSWORD"],
               capture_output=True, text=True, env=env,
           )
           if res.returncode != 0:
               err_line = next((ln.strip() for ln in (res.stderr or res.stdout).splitlines() if ln.strip()), "unknown keytool error")
-              print(f"::error::[RELEASE_KEYTOOL_FAILED] Release keystore verification failed (exit {res.returncode}): {err_line[:180]}")
-              sys.exit(1)
-          if "Entry type: PrivateKeyEntry" not in res.stdout:
-              print("::error::[RELEASE_NOT_PRIVATE_KEY] Release keystore alias 'upload' is not a PrivateKeyEntry.")
-              sys.exit(1)
-          m_sha1 = re.search(r"SHA1:\s*([0-9A-Fa-f:]+)", res.stdout)
-          m_sha256 = re.search(r"SHA256:\s*([0-9A-Fa-f:]+)", res.stdout)
-          rel_sha1 = m_sha1.group(1).upper() if m_sha1 else ""
-          rel_sha256 = m_sha256.group(1).upper() if m_sha256 else ""
+              fail_rel("RELEASE_KEYTOOL_FAILED", f"Release keystore verification failed (exit {res.returncode}): {err_line[:180]}")
+
+          all_entries = parse_entries(res.stdout)
+          priv_entries = [e for e in all_entries if e["type"] == "PrivateKeyEntry"]
+          if not priv_entries:
+              fail_rel("RELEASE_NOT_PRIVATE_KEY", f"No PrivateKeyEntry found inside KEYSTORE_BASE64 (found {len(all_entries)} entries).")
+
+          actual_aliases = [e["alias"] for e in priv_entries]
           print(f"Release Keystore bytes:  {len(data)} bytes (cleaned Base64: {len(compact)} chars)")
+          print(f"Actual PrivateKeyEntry alias(es) in keystore: {actual_aliases}")
+
+          secret_alias = os.environ.get("KEY_ALIAS", "").strip()
+          chosen = next((e for e in priv_entries if e["alias"] == secret_alias), None)
+          if chosen is None:
+              chosen = next((e for e in priv_entries if e["alias"].lower() == secret_alias.lower()), None)
+              if chosen is not None:
+                  print(f"NOTE: Matched KEY_ALIAS case-insensitively to actual keystore alias '{chosen['alias']}'.")
+
+          if chosen is None:
+              fail_rel(
+                  "KEY_ALIAS_NOT_FOUND",
+                  f"GitHub Secret KEY_ALIAS does not match any PrivateKeyEntry alias inside KEYSTORE_BASE64. "
+                  f"Actual alias(es) inside your keystore: {actual_aliases}. "
+                  f"Update GitHub Secret KEY_ALIAS to one of these exact alias names (without changing your keystore).",
+                  [f"Actual PrivateKeyEntry alias(es): `{', '.join(actual_aliases)}`"]
+                  + [f"Keystore `{e['alias']}` SHA-1: `{e['sha1']}`" for e in priv_entries],
+              )
+
+          orig_alias = chosen["alias"]
+          rel_sha1 = chosen["sha1"]
+          rel_sha256 = chosen["sha256"]
+          print(f"Verified actual alias:   '{orig_alias}' (Entry type: PrivateKeyEntry)")
           print(f"Release Keystore SHA-1:  {rel_sha1 or 'unknown'}")
           print(f"Release Keystore SHA-256: {rel_sha256 or 'unknown'}")
+
+          if not rel_sha1:
+              fail_rel("RELEASE_SHA1_MISSING", f"Could not read SHA-1 fingerprint for alias '{orig_alias}'.")
+
+          # Check Firebase SHA-1 registration BEFORE running assembleRelease.
           fb_sha1s = [s.replace(":", "").lower() for s in os.environ.get("FIREBASE_SHA1S", "").split(",") if s.strip()]
           rel_sha1_norm = rel_sha1.replace(":", "").lower()
-          if not rel_sha1_norm:
-              print("::error::[RELEASE_SHA1_MISSING] Could not read SHA-1 fingerprint from release keystore.")
-              sys.exit(1)
           if rel_sha1_norm not in fb_sha1s:
-              print(
-                  f"::error::[RELEASE_SHA1_NOT_IN_FIREBASE] Release Keystore SHA-1 ({rel_sha1}) is NOT registered in "
-                  f"google-services.json oauth_client (found={fb_sha1s}). Add SHA-1 {rel_sha1} to Firebase Console "
-                  f"({os.environ['EXPECTED_PROJECT_ID']}) and update GOOGLE_SERVICES_JSON secret before building Release APK."
+              fail_rel(
+                  "RELEASE_SHA1_NOT_IN_FIREBASE",
+                  f"Release Keystore SHA-1 ({rel_sha1}) is NOT registered in google-services.json oauth_client "
+                  f"(found={fb_sha1s}). Add SHA-1 {rel_sha1} to Firebase Console ({os.environ['EXPECTED_PROJECT_ID']}) "
+                  f"and update GOOGLE_SERVICES_JSON secret before building Release APK.",
+                  [f"Actual alias: `{orig_alias}`", f"Release SHA-1 to add: `{rel_sha1}`", f"Release SHA-256: `{rel_sha256}`"],
               )
-              sys.exit(1)
-          print("VERIFIED: Release keystore restored (0o600), PrivateKeyEntry matched, and SHA-1 registered in google-services.json.")
+
+          # app/build.gradle.kts signingConfigs.release stays untouched (keyAlias = "upload").
+          # If the real keystore alias differs from "upload", rename it ONLY on the temporary CI copy
+          # and verify SHA-1/SHA-256 remain 100% identical (original key & cert are unchanged).
+          if orig_alias != "upload":
+              if any(e["alias"].lower() == "upload" for e in all_entries if e["alias"] != orig_alias):
+                  fail_rel("UPLOAD_ALIAS_COLLISION", "Keystore already contains a different entry named 'upload'; cannot map temporary CI alias safely.")
+              ch = subprocess.run(
+                  [
+                      "keytool", "-changealias",
+                      "-keystore", str(jks_path),
+                      "-storepass:env", "STORE_PASSWORD",
+                      "-keypass:env", "KEY_PASSWORD",
+                      "-alias", orig_alias,
+                      "-destalias", "upload",
+                  ],
+                  capture_output=True, text=True, env=env,
+              )
+              if ch.returncode != 0:
+                  err_line = next((ln.strip() for ln in (ch.stderr or ch.stdout).splitlines() if ln.strip()), "unknown keytool error")
+                  fail_rel("RELEASE_ALIAS_MAP_FAILED", f"Failed to map temporary CI copy alias '{orig_alias}' -> 'upload' (check KEY_PASSWORD): {err_line[:180]}")
+              chk = subprocess.run(
+                  ["keytool", "-list", "-v", "-keystore", str(jks_path), "-storepass:env", "STORE_PASSWORD", "-alias", "upload"],
+                  capture_output=True, text=True, env=env,
+              )
+              if chk.returncode != 0:
+                  fail_rel("RELEASE_ALIAS_MAP_FAILED", "Post-map keytool verification for alias 'upload' failed.")
+              mapped = parse_entries(chk.stdout)
+              if not mapped or mapped[0]["type"] != "PrivateKeyEntry" or mapped[0]["sha1"] != rel_sha1 or mapped[0]["sha256"] != rel_sha256:
+                  fail_rel("RELEASE_ALIAS_MAP_FAILED", "Post-map SHA-1/SHA-256 check failed; refusing to sign with altered keystore.")
+              print(f"VERIFIED: Mapped temporary CI copy alias '{orig_alias}' -> 'upload' (same signing key, SHA-1 & SHA-256 100% identical).")
+
+          print("VERIFIED: Release keystore restored (0o600), PrivateKeyEntry verified, and SHA-1 registered in google-services.json.")
           PY
             "$GRADLE_CMD" :app:assembleRelease --no-daemon --no-configuration-cache --stacktrace
             cp app/build/outputs/apk/release/app-release.apk VideoEarnBD.apk
